@@ -7,6 +7,8 @@ services:
     startCommand: cd backend && npm start
     healthCheckPath: /api/health
     envVars:
+      - key: NODE_VERSION
+        value: 20.18.0
       - key: NODE_ENV
         value: production
       - key: JWT_SECRET

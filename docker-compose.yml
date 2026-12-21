@@ -1,0 +1,61 @@
+# Local/dev stack. Judge0 needs privileged workers (isolate sandbox) and its own internal Postgres/Redis;
+# all Smart Campus data lives in MongoDB only. Production: run Judge0 on a separate host.
+services:
+  mongo:
+    image: mongo:7
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports: ["27017:27017"]
+    volumes: [mongo_data:/data/db]
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"try{rs.status().ok}catch(e){rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok}\""]
+      interval: 5s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    volumes: [redis_data:/data]
+  api:
+    build: ./backend
+    env_file: .env
+    environment:
+      MONGO_URI: mongodb://mongo:27017/smartcampus?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+      AI_SERVICE_URL: http://ai:8001
+      JUDGE0_URL: http://judge0:2358
+    depends_on: { mongo: { condition: service_healthy }, redis: { condition: service_started } }
+    ports: ["4000:4000"]
+  worker:
+    build: ./backend
+    command: ["node", "dist/worker.js"]
+    env_file: .env
+    environment:
+      MONGO_URI: mongodb://mongo:27017/smartcampus?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+    depends_on: [api]
+  ai:
+    build: ./ai-service
+    environment: { AI_SERVICE_TOKEN: "${AI_SERVICE_TOKEN}" }
+  frontend:
+    build: ./frontend
+    ports: ["8080:80"]
+    depends_on: [api]
+  judge0:
+    image: judge0/judge0:1.13.1
+    env_file: infra/judge0/judge0.conf
+    privileged: true
+    depends_on: [j0-db, j0-redis]
+    ports: ["2358:2358"]
+  j0-worker:
+    image: judge0/judge0:1.13.1
+    command: ["./scripts/workers"]
+    env_file: infra/judge0/judge0.conf
+    privileged: true
+    depends_on: [j0-db, j0-redis]
+  j0-db:
+    image: postgres:16
+    env_file: infra/judge0/judge0.conf
+    volumes: [j0_db:/var/lib/postgresql/data]
+  j0-redis:
+    image: redis:7
+    command: ["bash", "-c", 'docker-entrypoint.sh --appendonly no --requirepass "$$REDIS_PASSWORD"']
+    env_file: infra/judge0/judge0.conf
+volumes: { mongo_data: {}, redis_data: {}, j0_db: {} }

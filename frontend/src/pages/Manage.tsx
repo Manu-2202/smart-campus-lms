@@ -1,0 +1,895 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import {
+  Check, ChevronLeft, ChevronRight, Download, FileSpreadsheet,
+  Lock, Plus, ShieldCheck, Upload,
+} from "lucide-react";
+import { get, send } from "../lib/api";
+import { isDeptLeader, isSuperAdmin, useAuth } from "../lib/auth";
+import {
+  DataTable, DropdownMenu, EmptyState, FormInput, Modal, Page,
+  PasswordInput, SelectField, StatusBadge, ToggleSwitch, fmt,
+  useConfirm, useToast,
+} from "../components/ui";
+import { StudentAssigner } from "../components/StudentAssigner";
+import { QuestionPaperModal } from "../components/QuestionPaperModal";
+import { QuestionForm, rememberQuestionMarks } from "../components/QuestionForm";
+import { ParsedExcelUser, downloadUserExcelTemplate, parseUsersFromExcel } from "../lib/excelUsers";
+
+const toLocalInput = (d?: string) => {
+  if (!d) return "";
+  const dt = new Date(d);
+  return new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+
+function MarksCell({ q, onErr }: { q: any; onErr: (msg: string) => void }) {
+  const qc = useQueryClient();
+  const [val, setVal] = useState(String(q.marks ?? 1));
+  const [saving, setSaving] = useState(false);
+  const timerRef = useRef<any>(null);
+
+  useEffect(() => { setVal(String(q.marks ?? 1)); }, [q._id, q.marks]);
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  const commitValue = async (rawVal: string) => {
+    clearTimeout(timerRef.current);
+    const n = Number(rawVal);
+    if (!Number.isFinite(n) || n <= 0) { setVal(String(q.marks ?? 1)); return; }
+    if (n === Number(q.marks)) return;
+    setSaving(true);
+    try {
+      await send(`/examinations/questions/${q._id}/marks`, { marks: n }, "PATCH");
+      rememberQuestionMarks(n);
+      qc.invalidateQueries({ queryKey: ["qbank"] });
+      qc.invalidateQueries({ queryKey: ["exams"] });
+      qc.invalidateQueries({ queryKey: ["exam-paper"] });
+    } catch (e: any) {
+      setVal(String(q.marks ?? 1));
+      onErr(e?.message || "Cannot update marks");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={1}
+      step={1}
+      className="input !py-1 !px-2 w-20 text-xs text-center"
+      value={val}
+      onChange={e => {
+        const next = e.target.value;
+        setVal(next);
+        clearTimeout(timerRef.current);
+        const n = Number(next);
+        if (Number.isFinite(n) && n > 0 && n !== Number(q.marks)) {
+          timerRef.current = setTimeout(() => commitValue(next), 400);
+        }
+      }}
+      onBlur={e => commitValue(e.target.value)}
+      onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); commitValue((e.target as HTMLInputElement).value); } }}
+      title={saving ? "Saving…" : "Edit marks for this question"}
+    />
+  );
+}
+
+const WIZARD_STEPS = [
+  { id: 1, title: "Basic Info", desc: "Title, schedule & scoring" },
+  { id: 2, title: "Questions", desc: "Select, add & order" },
+  { id: 3, title: "Security", desc: "Camera, mic & proctoring" },
+  { id: 4, title: "Review & Publish", desc: "Assign & go live" },
+];
+
+function ExamWizardSection({
+  collegeId,
+  initialMode,
+  onDone,
+}: {
+  collegeId: string;
+  initialMode: "wizard" | "list";
+  onDone?: () => void;
+}) {
+  const { me } = useAuth();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { confirm } = useConfirm();
+
+  const qs = useQuery({ queryKey: ["qbank", collegeId], queryFn: () => get("/examinations/questions", { collegeId, pageSize: 200 }) });
+  const { data: exams = [], isLoading } = useQuery({ queryKey: ["exams", true, collegeId], queryFn: () => get("/examinations", { collegeId, pageSize: 100 }) });
+
+  const blank = {
+    title: "", description: "", startTime: "", endTime: "", durationMin: 60,
+    passMarks: 0, negativeMarking: 0, maxAttempts: 1, year: "",
+    shuffleQuestions: false, questions: [] as string[], eligibleStudents: [] as string[],
+    policy: { requireCamera: true, requireMic: true, tabSwitchTerminateAt: 3 }, published: true,
+  };
+
+  const [view, setView] = useState<"wizard" | "list">(initialMode);
+  const [step, setStep] = useState(1);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [paperId, setPaperId] = useState<string | null>(null);
+  const [inlineQ, setInlineQ] = useState(false);
+  const [paperMode, setPaperMode] = useState<"new" | "previous">("new");
+  const [qTypeFilter, setQTypeFilter] = useState("");
+  const [newAddedIds, setNewAddedIds] = useState<string[]>([]);
+  const [f, setF] = useState<any>(blank);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => { setView(initialMode); }, [initialMode]);
+
+  const bank = qs.data ?? [];
+  const bankMap = new Map(bank.map((q: any) => [q._id, q]));
+  const selectedQs = (f.questions as string[]).map(id => bankMap.get(id)).filter(Boolean);
+  const selectedSet = new Set(f.questions as string[]);
+  const newOnlyUnselected = bank.filter((q: any) => !selectedSet.has(q._id) && newAddedIds.includes(q._id));
+  const unselectedQs = bank.filter((q: any) => !selectedSet.has(q._id));
+  const rawOrdered = paperMode === "previous" ? [...selectedQs, ...unselectedQs] : [...selectedQs, ...newOnlyUnselected];
+  const orderedList = qTypeFilter ? rawOrdered.filter((q: any) => selectedSet.has(q._id) || q.type === qTypeFilter) : rawOrdered;
+  const totalSelectedMarks = selectedQs.reduce((sum: number, q: any) => sum + Number(q.marks || 0), 0);
+
+  const loadEdit = (ex: any) => {
+    setEditId(ex._id);
+    setPaperMode((ex.questions?.length ?? 0) > 0 ? "previous" : "new");
+    setNewAddedIds([]);
+    setF({
+      title: ex.title, description: ex.description ?? "", startTime: toLocalInput(ex.startTime), endTime: toLocalInput(ex.endTime),
+      durationMin: ex.durationMin, passMarks: ex.passMarks ?? 0, negativeMarking: ex.negativeMarking ?? 0,
+      maxAttempts: ex.maxAttempts ?? 1, year: ex.year ?? "", shuffleQuestions: !!ex.shuffleQuestions,
+      questions: ex.questions ?? [], eligibleStudents: (ex.eligibleStudents ?? []).map((u: any) => typeof u === "string" ? u : u._id),
+      policy: { requireCamera: ex.policy?.requireCamera ?? true, requireMic: ex.policy?.requireMic ?? true, tabSwitchTerminateAt: ex.policy?.tabSwitchTerminateAt ?? 3 },
+      published: !!ex.published,
+    });
+    setStep(1);
+    setView("wizard");
+  };
+
+  const resetWizard = () => {
+    setEditId(null);
+    setF(blank);
+    setPaperMode("new");
+    setNewAddedIds([]);
+    setStep(1);
+  };
+
+  const validateStep1 = () => {
+    if (!f.title?.trim() || f.title.trim().length < 2) { toast.warning("Title required", "Enter an examination title (min 2 characters)."); return false; }
+    if (!f.startTime || !f.endTime) { toast.warning("Dates required", "Select both Start Time and End Time."); return false; }
+    const sDt = new Date(f.startTime), eDt = new Date(f.endTime);
+    if (Number.isNaN(sDt.getTime()) || Number.isNaN(eDt.getTime()) || eDt <= sDt) {
+      toast.warning("Invalid schedule", "End time must be after Start time.");
+      return false;
+    }
+    return true;
+  };
+
+  const save = async (publishFlag?: boolean) => {
+    if (!validateStep1()) { setStep(1); return; }
+    if (f.questions.length > 0 && Number(f.passMarks || 0) > totalSelectedMarks) {
+      toast.warning("Invalid pass marks", `Pass marks (${f.passMarks}) cannot exceed total marks (${totalSelectedMarks}).`);
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        collegeId: collegeId || me?.collegeId,
+        title: f.title.trim(),
+        description: f.description?.trim() || undefined,
+        startTime: new Date(f.startTime).toISOString(),
+        endTime: new Date(f.endTime).toISOString(),
+        durationMin: Number(f.durationMin),
+        totalMarks: totalSelectedMarks,
+        passMarks: Number(f.passMarks || 0),
+        negativeMarking: Number(f.negativeMarking || 0),
+        maxAttempts: Number(f.maxAttempts || 1),
+        year: f.year ? Number(f.year) : undefined,
+        shuffleQuestions: !!f.shuffleQuestions,
+        questions: f.questions,
+        eligibleStudents: f.eligibleStudents,
+        policy: { ...f.policy, requireScreen: false },
+        published: publishFlag ?? !!f.published,
+      };
+      await (editId ? send(`/examinations/${editId}`, payload, "PUT") : send("/examinations", payload));
+      toast.success(editId ? "Examination updated" : "Examination saved", `"${payload.title}" is ${(payload.published ? "published" : "saved as draft")}.`);
+      resetWizard();
+      setView("list");
+      qc.invalidateQueries({ queryKey: ["exams"] });
+      qc.invalidateQueries({ queryKey: ["exam-list"] });
+      onDone?.();
+    } catch (e: any) {
+      toast.error("Save failed", e.details?.fieldErrors ? JSON.stringify(e.details.fieldErrors) : e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const togglePub = async (ex: any) => {
+    try {
+      await send(`/examinations/${ex._id}/publish`, { published: !ex.published }, "PATCH");
+      toast.success(ex.published ? "Moved to draft" : "Examination published");
+      qc.invalidateQueries({ queryKey: ["exams"] });
+    } catch (e: any) { toast.error("Failed", e.message); }
+  };
+
+  const del = async (ex: any) => {
+    const ok = await confirm({
+      variant: "delete",
+      title: `Delete "${ex.title}"?`,
+      description: "This will archive the examination and remove it from student dashboards.",
+      confirmLabel: "Delete Examination",
+    });
+    if (!ok) return;
+    try {
+      await send(`/examinations/${ex._id}`, {}, "DELETE");
+      toast.success("Examination deleted");
+      qc.invalidateQueries({ queryKey: ["exams"] });
+      qc.invalidateQueries({ queryKey: ["exam-list"] });
+    } catch (e: any) { toast.error("Delete failed", e.message); }
+  };
+
+  const moveQ = (id: string, dir: -1 | 1) => {
+    setF((p: any) => {
+      const arr = [...(p.questions as string[])];
+      const idx = arr.indexOf(id);
+      const next = idx + dir;
+      if (idx < 0 || next < 0 || next >= arr.length) return p;
+      [arr[idx], arr[next]] = [arr[next], arr[idx]];
+      return { ...p, questions: arr };
+    });
+  };
+
+  if (view === "list") {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="text-sm text-slate-500">{exams.length} examination(s) configured for this tutor</div>
+          <button type="button" className="btn text-xs" onClick={() => { resetWizard(); setView("wizard"); }}>
+            <Plus size={15} /> Create Examination
+          </button>
+        </div>
+        <DataTable
+          rows={exams}
+          rowKey={(ex: any) => ex._id}
+          loading={isLoading}
+          searchPlaceholder="Search examination title…"
+          searchValue={(ex: any) => ex.title}
+          emptyText="No examinations created yet"
+          columns={[
+            {
+              key: "title",
+              label: "Examination",
+              sortValue: (ex: any) => ex.title,
+              render: (ex: any) => (
+                <div>
+                  <div className="font-semibold text-slate-900 dark:text-white">{ex.title}</div>
+                  <div className="text-xs text-slate-500">{fmt(ex.startTime)} → {fmt(ex.endTime)} · {ex.durationMin} min</div>
+                </div>
+              ),
+            },
+            {
+              key: "questions",
+              label: "Paper",
+              render: (ex: any) => (
+                <div className="text-xs">
+                  <div className="font-medium">{ex.questions?.length ?? 0} questions · {ex.totalMarks ?? 0} marks</div>
+                  <div className="text-slate-500">{ex.eligibleStudents?.length ? `${ex.eligibleStudents.length} assigned` : "Tutor / Year eligible"}</div>
+                </div>
+              ),
+            },
+            {
+              key: "security",
+              label: "Proctoring",
+              render: (ex: any) => (
+                <StatusBadge label={ex.policy?.requireCamera ? "Webcam AI Guard" : "Standard"} tone={ex.policy?.requireCamera ? "indigo" : "neutral"} />
+              ),
+            },
+            {
+              key: "status",
+              label: "Status",
+              sortValue: (ex: any) => (ex.published ? 1 : 0),
+              render: (ex: any) => <StatusBadge label={ex.published ? "Published" : "Draft"} tone={ex.published ? "success" : "warning"} />,
+            },
+            {
+              key: "actions",
+              label: "",
+              className: "text-right w-12",
+              render: (ex: any) => (
+                <DropdownMenu
+                  actions={[
+                    { label: "View Question Paper", onClick: () => setPaperId(ex._id) },
+                    { label: "Edit in Wizard", onClick: () => loadEdit(ex) },
+                    { label: ex.published ? "Unpublish" : "Publish Now", onClick: () => togglePub(ex) },
+                    { label: "Delete", danger: true, onClick: () => del(ex) },
+                  ]}
+                />
+              ),
+            },
+          ]}
+        />
+        {paperId && <QuestionPaperModal examId={paperId} onClose={() => setPaperId(null)} />}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{editId ? `Edit Examination: ${f.title}` : "Create Examination Wizard"}</h2>
+          <p className="text-xs text-slate-500">Complete the 4 steps below to configure questions, security, and assignment.</p>
+        </div>
+        <button type="button" className="btn-ghost text-xs" onClick={() => { resetWizard(); setView("list"); }}>
+          View Existing Exams
+        </button>
+      </div>
+
+      {/* Stepper */}
+      <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+        {WIZARD_STEPS.map(ws => {
+          const active = step === ws.id;
+          const completed = step > ws.id;
+          return (
+            <button
+              key={ws.id}
+              type="button"
+              onClick={() => { if (ws.id === 1 || validateStep1()) setStep(ws.id); }}
+              className={`flex items-center gap-3 rounded-2xl border p-3 text-left transition-all ${active
+                ? "border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-600/15 dark:border-indigo-500 dark:bg-indigo-950/40"
+                : completed
+                  ? "border-emerald-200 bg-emerald-50/50 dark:border-emerald-900/50 dark:bg-emerald-950/20"
+                  : "border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900"
+                }`}
+            >
+              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-bold ${active ? "bg-indigo-600 text-white" : completed ? "bg-emerald-600 text-white" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                }`}>
+                {completed ? <Check size={14} /> : ws.id}
+              </span>
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">{ws.title}</div>
+                <div className="truncate text-[11px] text-slate-500">{ws.desc}</div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Step Body */}
+      <div className="card space-y-5">
+        {step === 1 && (
+          <div className="space-y-4">
+            <FormInput label="Examination Title *" placeholder="e.g. Data Structures & Algorithms Mid-Term" value={f.title} onChange={e => setF((p: any) => ({ ...p, title: e.target.value }))} />
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Description / Candidate Instructions (optional)</label>
+              <textarea className="input h-20" placeholder="Syllabus scope, allowed calculators, instructions…" value={f.description} onChange={e => setF((p: any) => ({ ...p, description: e.target.value }))} />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <FormInput label="Window Start *" type="datetime-local" value={f.startTime} onChange={e => setF((p: any) => ({ ...p, startTime: e.target.value }))} />
+              <FormInput label="Window End *" type="datetime-local" value={f.endTime} onChange={e => setF((p: any) => ({ ...p, endTime: e.target.value }))} />
+              <FormInput label="Duration (minutes) *" type="number" min={5} value={f.durationMin} onChange={e => setF((p: any) => ({ ...p, durationMin: e.target.value }))} />
+              <FormInput label="Pass Marks" type="number" min={0} value={f.passMarks} onChange={e => setF((p: any) => ({ ...p, passMarks: e.target.value }))} />
+              <FormInput label="Negative Marking (0–1)" type="number" step="0.05" min={0} max={1} value={f.negativeMarking} onChange={e => setF((p: any) => ({ ...p, negativeMarking: e.target.value }))} />
+              <FormInput label="Max Attempts" type="number" min={1} value={f.maxAttempts} onChange={e => setF((p: any) => ({ ...p, maxAttempts: e.target.value }))} />
+            </div>
+          </div>
+        )}
+
+        {step === 2 && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className={paperMode === "new" ? "btn !py-1.5 text-xs" : "btn-ghost !py-1.5 text-xs"} onClick={() => setPaperMode("new")}>New Paper</button>
+                <button type="button" className={paperMode === "previous" ? "btn !py-1.5 text-xs" : "btn-ghost !py-1.5 text-xs"} onClick={() => setPaperMode("previous")}>Previous Paper Bank</button>
+                <select className="input !w-36 !py-1.5 text-xs" value={qTypeFilter} onChange={e => setQTypeFilter(e.target.value)}>
+                  <option value="">All Question Types</option>
+                  <option value="mcq">MCQ</option>
+                  <option value="multi">Multi-Select</option>
+                  <option value="programming">Coding</option>
+                  <option value="short">Aptitude / Short</option>
+                  <option value="truefalse">True / False</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <StatusBadge label={`${f.questions.length} selected · ${totalSelectedMarks} marks`} tone="indigo" />
+                <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => setInlineQ(v => !v)}>
+                  {inlineQ ? "Hide Form" : "+ Add New Question"}
+                </button>
+              </div>
+            </div>
+
+            {paperMode === "previous" && exams.length > 0 && (
+              <select
+                className="input text-xs"
+                defaultValue=""
+                onChange={e => {
+                  const ex = exams.find((x: any) => x._id === e.target.value);
+                  if (ex) setF((p: any) => ({ ...p, questions: [...new Set([...(p.questions ?? []), ...(ex.questions ?? [])])] }));
+                  e.target.value = "";
+                }}
+              >
+                <option value="">Import questions from an existing examination…</option>
+                {exams.filter((ex: any) => (ex.questions?.length ?? 0) > 0 && ex._id !== editId).map((ex: any) => (
+                  <option key={ex._id} value={ex._id}>{ex.title} ({ex.questions.length} questions)</option>
+                ))}
+              </select>
+            )}
+
+            {inlineQ && (
+              <div className="rounded-2xl border border-indigo-200/70 bg-indigo-50/30 p-4 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+                <QuestionForm
+                  collegeId={collegeId}
+                  onSaved={q => {
+                    setNewAddedIds(ids => [...new Set([...ids, q._id])]);
+                    setF((p: any) => ({ ...p, questions: [...new Set([...p.questions, q._id])] }));
+                    setInlineQ(false);
+                    toast.success("Question created & added to paper");
+                  }}
+                  onCancel={() => setInlineQ(false)}
+                />
+              </div>
+            )}
+
+            <div className="max-h-72 overflow-auto rounded-2xl border border-slate-200/80 text-xs dark:border-slate-800">
+              {!orderedList.length ? (
+                <div className="p-6 text-center text-slate-500">
+                  {paperMode === "new" ? "Click \"+ Add New Question\" above or switch to Previous Paper Bank." : "No questions match the selected filter."}
+                </div>
+              ) : (
+                <table className="w-full">
+                  <thead className="bg-slate-50 text-left text-slate-500 dark:bg-slate-950">
+                    <tr><th className="p-2.5 w-10" /><th className="p-2.5 w-24">Order</th><th className="p-2.5">Question</th><th className="p-2.5 w-24 text-center">Marks</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {orderedList.map((q: any) => {
+                      const selIdx = (f.questions as string[]).indexOf(q._id);
+                      const selected = selIdx >= 0;
+                      return (
+                        <tr key={q._id} className={selected ? "bg-indigo-50/40 dark:bg-indigo-950/20" : ""}>
+                          <td className="p-2.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onChange={e => setF((p: any) => ({ ...p, questions: e.target.checked ? [...p.questions, q._id] : p.questions.filter((x: string) => x !== q._id) }))}
+                            />
+                          </td>
+                          <td className="p-2.5 whitespace-nowrap">
+                            {selected ? (
+                              <span className="inline-flex items-center gap-1">
+                                <span className="font-semibold text-indigo-600">Q{selIdx + 1}</span>
+                                <button type="button" className="rounded border px-1 hover:bg-slate-100 dark:border-slate-700" disabled={selIdx === 0} onClick={() => moveQ(q._id, -1)}>↑</button>
+                                <button type="button" className="rounded border px-1 hover:bg-slate-100 dark:border-slate-700" disabled={selIdx === f.questions.length - 1} onClick={() => moveQ(q._id, 1)}>↓</button>
+                              </span>
+                            ) : <span className="text-slate-400">—</span>}
+                          </td>
+                          <td className="p-2.5">
+                            <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase dark:bg-slate-800">{q.type}</span>
+                            {q.text.slice(0, 90)}
+                          </td>
+                          <td className="p-2.5 text-center"><MarksCell q={q} onErr={m => toast.error("Marks error", m)} /></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+
+        {step === 3 && (
+          <div className="space-y-3">
+            <div className="grid gap-3 md:grid-cols-2">
+              <ToggleSwitch
+                label="Webcam AI Proctoring"
+                description="Enables live webcam preview, mobile phone AI detection, face missing, and multi-face tracking."
+                checked={!!f.policy?.requireCamera}
+                onChange={v => setF((p: any) => ({ ...p, policy: { ...p.policy, requireCamera: v } }))}
+              />
+              <ToggleSwitch
+                label="Microphone Permission Monitoring"
+                description="Verifies microphone readiness before starting and detects mic revocation during session."
+                checked={!!f.policy?.requireMic}
+                onChange={v => setF((p: any) => ({ ...p, policy: { ...p.policy, requireMic: v } }))}
+              />
+              <ToggleSwitch
+                label="Shuffle Question Order"
+                description="Randomizes question order per candidate attempt."
+                checked={!!f.shuffleQuestions}
+                onChange={v => setF((p: any) => ({ ...p, shuffleQuestions: v }))}
+              />
+              <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/50">
+                <div>
+                  <div className="text-sm font-medium">Tab Switch Auto-Termination Limit</div>
+                  <div className="text-xs text-slate-500">Session ends automatically on nth tab/window switch</div>
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  className="input !w-20 text-center"
+                  value={f.policy?.tabSwitchTerminateAt ?? 3}
+                  onChange={e => setF((p: any) => ({ ...p, policy: { ...p.policy, tabSwitchTerminateAt: Number(e.target.value) } }))}
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex items-start gap-2.5 rounded-xl border border-red-200/80 bg-red-50/60 p-3 text-xs text-red-800 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                <ShieldCheck size={16} className="shrink-0 mt-0.5" />
+                <div><b>Always Active — Mobile Phone Policy:</b> First confirmed phone detection triggers 1 warning and immediately terminates the session.</div>
+              </div>
+              <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
+                <Lock size={16} className="shrink-0 mt-0.5" />
+                <div><b>Strict Privacy — No Screen Recording:</b> Desktop screen sharing and screenshot capture remain permanently disabled.</div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {step === 4 && (
+          <div className="space-y-4">
+            <div className="grid gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/60 p-4 text-sm sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/40">
+              <div><div className="text-xs text-slate-500">Title</div><div className="font-semibold">{f.title || "-"}</div></div>
+              <div><div className="text-xs text-slate-500">Duration &amp; Marks</div><div className="font-semibold">{f.durationMin} min · {f.questions.length} Qs · {totalSelectedMarks} Marks</div></div>
+              <div><div className="text-xs text-slate-500">Security</div><div className="font-semibold">{f.policy?.requireCamera ? "Webcam + AI Phone Guard" : "Standard"} · Tab Limit {f.policy?.tabSwitchTerminateAt ?? 3}</div></div>
+            </div>
+            <div>
+              <div className="mb-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">Assign Specific Users (optional — leave blank for tutor eligibility)</div>
+              <StudentAssigner selected={f.eligibleStudents} onChange={ids => setF((p: any) => ({ ...p, eligibleStudents: ids }))} collegeId={collegeId} maxHeight="max-h-40" />
+            </div>
+            <ToggleSwitch
+              label="Publish Immediately"
+              description="Make examination visible to eligible candidates during the scheduled window."
+              checked={!!f.published}
+              onChange={v => setF((p: any) => ({ ...p, published: v }))}
+            />
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-4 dark:border-slate-800">
+          <button type="button" className="btn-ghost" disabled={step === 1} onClick={() => setStep(s => Math.max(1, s - 1))}>
+            <ChevronLeft size={15} /> Previous
+          </button>
+          <div className="flex gap-2">
+            {step < 4 ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  if (step === 1 && !validateStep1()) return;
+                  setStep(s => Math.min(4, s + 1));
+                }}
+              >
+                Next Step <ChevronRight size={15} />
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn-ghost" disabled={saving} onClick={() => save(false)}>Save Draft</button>
+                <button type="button" className="btn" disabled={saving} onClick={() => save(true)}>
+                  {saving ? "Saving…" : editId ? "Update & Publish" : "Publish Examination"}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UserSection({ collegeId }: { collegeId: string }) {
+  const { me } = useAuth();
+  const sa = isSuperAdmin(me?.role);
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { confirm } = useConfirm();
+  const [roleFilter, setRoleFilter] = useState("");
+  const colleges = useQuery({ queryKey: ["colleges"], queryFn: () => get("/colleges"), enabled: sa });
+  const blankUser = { name: "", email: "", password: "", role: "student", collegeId: collegeId || "", rollNo: "" };
+  const [f, setF] = useState<any>(blankUser);
+  const { data: users = [], isLoading } = useQuery({
+    queryKey: ["users", roleFilter, collegeId],
+    queryFn: () => get("/admin/users", { role: roleFilter, collegeId, pageSize: 200 }),
+  });
+  const [editing, setEditing] = useState<any>(null);
+  const [excelRows, setExcelRows] = useState<ParsedExcelUser[]>([]);
+  const [importBusy, setImportBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => { setF((p: any) => ({ ...p, collegeId: collegeId || p.collegeId })); }, [collegeId]);
+
+  const roles = [
+    { value: "student", label: "User" },
+    { value: "college_admin", label: "Tutor Admin" },
+  ];
+
+  const create = async () => {
+    try {
+      await send("/admin/users", { ...f, collegeId: f.collegeId || collegeId || me?.collegeId, rollNo: f.rollNo || undefined });
+      toast.success("User created", `${f.name} added successfully.`);
+      setF({ ...blankUser, collegeId: collegeId || "" });
+      qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["students-list"] });
+    } catch (e: any) {
+      toast.error("Create failed", e.details?.fieldErrors ? JSON.stringify(e.details.fieldErrors) : e.message);
+    }
+  };
+
+  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const rows = await parseUsersFromExcel(file, sa);
+      setExcelRows(rows);
+      if (!rows.length) toast.warning("Empty spreadsheet", "No user rows found.");
+      else toast.info("Excel parsed", `Extracted ${rows.length} row(s) from "${file.name}".`);
+    } catch (err: any) {
+      toast.error("Parse error", err?.message ?? "Invalid Excel file");
+    }
+  };
+
+  const importValidExcelUsers = async () => {
+    const valid = excelRows.filter(r => !r.error);
+    if (!valid.length) return;
+    setImportBusy(true);
+    try {
+      const targetCollegeId = f.collegeId || collegeId || me?.collegeId;
+      const res = await send("/admin/users/bulk", {
+        collegeId: targetCollegeId || undefined,
+        users: valid.map(r => ({ name: r.name, email: r.email, password: r.password, role: r.role, rollNo: r.rollNo, collegeCode: r.collegeCode })),
+      });
+      const failedEmails = new Map<string, string>((res.failed ?? []).map((x: any) => [x.email?.toLowerCase(), x.reason]));
+      setExcelRows(prev => prev
+        .filter(r => !!r.error || failedEmails.has(r.email.toLowerCase()))
+        .map(r => failedEmails.has(r.email.toLowerCase()) ? { ...r, error: failedEmails.get(r.email.toLowerCase()) } : r));
+      toast.success("Bulk import complete", `Imported ${res.createdCount} user(s)${res.failedCount ? `; ${res.failedCount} skipped` : ""}.`);
+      qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["students-list"] });
+    } catch (err: any) {
+      toast.error("Bulk import failed", err?.message);
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const saveEdit = async () => {
+    if (!editing) return;
+    const body: any = { name: editing.name, email: editing.email, role: editing.role, active: editing.active, rollNo: editing.rollNo || undefined };
+    if (editing.password) body.password = editing.password;
+    try {
+      await send(`/admin/users/${editing._id}`, body, "PATCH");
+      toast.success("User updated");
+      setEditing(null);
+      qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["students-list"] });
+    } catch (e: any) { toast.error("Update failed", e.message); }
+  };
+
+  const del = async (u: any) => {
+    const ok = await confirm({
+      variant: "delete",
+      title: `Delete "${u.name}"?`,
+      description: `This removes ${u.email} from the platform.`,
+      confirmLabel: "Delete User",
+    });
+    if (!ok) return;
+    try {
+      await send(`/admin/users/${u._id}`, {}, "DELETE");
+      toast.success("User deleted");
+      qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["students-list"] });
+    } catch (e: any) { toast.error("Delete failed", e.message); }
+  };
+
+  const validExcelCount = excelRows.filter(r => !r.error).length;
+
+  return (
+    <div className="space-y-5">
+      <div className="card space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60">
+              <FileSpreadsheet size={18} />
+            </div>
+            <div>
+              <h3 className="font-semibold">Bulk Import Users via Excel</h3>
+              <p className="text-xs text-slate-500">Upload `.xlsx`, `.xls`, or `.csv` using the template to add users in batches.</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-ghost text-xs" onClick={() => downloadUserExcelTemplate(sa)}>
+              <Download size={14} /> Excel Template
+            </button>
+            <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleExcelUpload} />
+            <button type="button" className="btn text-xs" onClick={() => fileRef.current?.click()}>
+              <Upload size={14} /> Extract from Excel
+            </button>
+          </div>
+        </div>
+        {excelRows.length > 0 && (
+          <div className="space-y-2 border-t pt-3 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500">Extracted rows ({excelRows.length} total, {validExcelCount} ready)</span>
+              <div className="flex gap-2">
+                <button type="button" className="btn-ghost text-xs" onClick={() => setExcelRows([])}>Clear</button>
+                <button type="button" className="btn text-xs" disabled={!validExcelCount || importBusy} onClick={importValidExcelUsers}>
+                  {importBusy ? "Importing…" : `Import Ready Users (${validExcelCount})`}
+                </button>
+              </div>
+            </div>
+            <div className="max-h-52 overflow-auto rounded-xl border dark:border-slate-800">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-left text-slate-500 dark:bg-slate-950">
+                  <tr><th className="p-2">Row</th><th className="p-2">Name</th><th className="p-2">Email</th><th className="p-2">Role</th><th className="p-2">Roll No</th><th className="p-2">Status</th><th className="p-2" /></tr>
+                </thead>
+                <tbody className="divide-y dark:divide-slate-800">
+                  {excelRows.map((r, i) => (
+                    <tr key={`${r.rowNum}-${i}`}>
+                      <td className="p-2 text-slate-400">{r.rowNum}</td>
+                      <td className="p-2 font-medium">{r.name || "-"}</td>
+                      <td className="p-2">{r.email || "-"}</td>
+                      <td className="p-2">{r.role}</td>
+                      <td className="p-2">{r.rollNo || "-"}</td>
+                      <td className="p-2">{r.error ? <span className="text-red-600">{r.error}</span> : <span className="text-emerald-600">Ready</span>}</td>
+                      <td className="p-2 text-right">
+                        <button type="button" className="btn-ghost !px-2 !py-1 text-xs" onClick={() => setF({ name: r.name, email: r.email, password: r.password, role: r.role, collegeId: collegeId || me?.collegeId || "", rollNo: r.rollNo ?? "" })}>
+                          Load
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-3">
+        <div className="card space-y-3">
+          <h3 className="font-semibold">Add User / Tutor Admin</h3>
+          <FormInput label="Full Name" placeholder="Full Name" value={f.name ?? ""} onChange={e => setF((p: any) => ({ ...p, name: e.target.value }))} />
+          <FormInput label="Email" placeholder="name@campus.edu" value={f.email ?? ""} onChange={e => setF((p: any) => ({ ...p, email: e.target.value }))} />
+          <PasswordInput label="Temporary Password" placeholder="Min 10 characters" value={f.password ?? ""} onChange={e => setF((p: any) => ({ ...p, password: e.target.value }))} />
+          <SelectField label="Role" value={f.role} onChange={e => setF((p: any) => ({ ...p, role: e.target.value }))}>
+            {roles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+          </SelectField>
+          {sa && (
+            <SelectField label="Tutor" value={f.collegeId} onChange={e => setF((p: any) => ({ ...p, collegeId: e.target.value }))}>
+              <option value="">Select tutor</option>
+              {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name}</option>)}
+            </SelectField>
+          )}
+          <FormInput label="Roll Number / ID (optional)" placeholder="e.g. 22CS001" value={f.rollNo ?? ""} onChange={e => setF((p: any) => ({ ...p, rollNo: e.target.value }))} />
+          <button className="btn w-full" onClick={create}>Create Account</button>
+        </div>
+
+        <div className="lg:col-span-2">
+          <DataTable
+            rows={users}
+            rowKey={(u: any) => u._id}
+            loading={isLoading}
+            searchPlaceholder="Search users by name, email, or roll…"
+            searchValue={(u: any) => `${u.name} ${u.email} ${u.rollNo ?? ""}`}
+            emptyText="No users found"
+            filters={
+              <select className="input !w-40 !py-1.5 text-xs" value={roleFilter} onChange={e => setRoleFilter(e.target.value)}>
+                <option value="">All roles</option>
+                <option value="student">Users</option>
+                <option value="college_admin">Tutor Admins</option>
+              </select>
+            }
+            columns={[
+              {
+                key: "name",
+                label: "User",
+                sortValue: (u: any) => u.name,
+                render: (u: any) => (
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white">{u.name}</div>
+                    <div className="text-xs text-slate-500">{u.email}{u.rollNo ? ` · ${u.rollNo}` : ""}</div>
+                  </div>
+                ),
+              },
+              {
+                key: "role",
+                label: "Role",
+                sortValue: (u: any) => u.role,
+                render: (u: any) => <StatusBadge label={u.role === "student" ? "User" : u.role === "college_admin" ? "Tutor Admin" : u.role.replace("_", " ")} tone={u.role === "college_admin" ? "indigo" : "neutral"} />,
+              },
+              {
+                key: "college",
+                label: "College",
+                render: (u: any) => <span className="text-xs text-slate-600 dark:text-slate-300">{u.collegeId?.code ?? "-"}</span>,
+              },
+              {
+                key: "status",
+                label: "Status",
+                render: (u: any) => <StatusBadge label={u.active ? "Active" : "Disabled"} tone={u.active ? "success" : "danger"} />,
+              },
+              {
+                key: "actions",
+                label: "",
+                className: "text-right w-12",
+                render: (u: any) => (
+                  <DropdownMenu
+                    actions={[
+                      { label: "Edit account", onClick: () => setEditing({ ...u, password: "" }) },
+                      ...(u._id !== me?._id ? [{ label: "Delete", danger: true, onClick: () => del(u) }] : []),
+                    ]}
+                  />
+                ),
+              },
+            ]}
+          />
+        </div>
+      </div>
+
+      {editing && (
+        <Modal title={`Edit ${editing.name}`} onClose={() => setEditing(null)}>
+          <FormInput label="Full Name" value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} />
+          <FormInput label="Email" value={editing.email} onChange={e => setEditing({ ...editing, email: e.target.value })} />
+          <div className="grid grid-cols-2 gap-3">
+            <SelectField label="Role" value={editing.role} onChange={e => setEditing({ ...editing, role: e.target.value })}>
+              {roles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+            </SelectField>
+            <FormInput label="Roll Number" value={editing.rollNo ?? ""} onChange={e => setEditing({ ...editing, rollNo: e.target.value })} />
+          </div>
+          <ToggleSwitch label="Account Active" checked={!!editing.active} onChange={v => setEditing({ ...editing, active: v })} />
+          <PasswordInput label="Reset Password (optional)" placeholder="Leave blank to keep unchanged" value={editing.password} onChange={e => setEditing({ ...editing, password: e.target.value })} />
+          <div className="flex justify-end gap-2">
+            <button className="btn-ghost" onClick={() => setEditing(null)}>Cancel</button>
+            <button className="btn" onClick={saveEdit}>Save Changes</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+export default function Manage() {
+  const { me } = useAuth();
+  const [sp, setSp] = useSearchParams();
+  const sa = isSuperAdmin(me?.role);
+  const leader = isDeptLeader(me?.role);
+  const colleges = useQuery({ queryKey: ["colleges"], queryFn: () => get("/colleges"), enabled: sa });
+  const [collegeId, setCollegeId] = useState("");
+
+  useEffect(() => { if (sa && colleges.data?.length && !collegeId) setCollegeId(colleges.data[0]._id); }, [sa, colleges.data, collegeId]);
+  const activeCol = sa ? collegeId : (me?.collegeId ?? "");
+
+  const tabs = [
+    { id: "create", label: "Create Exam" },
+    ...(leader ? [{ id: "users", label: "Add Users" }] : []),
+  ];
+  const requestedTab = sp.get("tab");
+  const tab = tabs.some(t => t.id === requestedTab) ? requestedTab! : "create";
+  const setTab = (next: string) => setSp({ tab: next });
+
+  return (
+    <Page
+      title="Create Examination & Add Users"
+      subtitle="Build proctored examinations step-by-step and add users or tutor admins"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          {sa && (
+            <select className="input !w-48 text-xs" value={collegeId} onChange={e => setCollegeId(e.target.value)}>
+              {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name}</option>)}
+            </select>
+          )}
+          <div className="flex flex-wrap gap-1 rounded-xl border border-zinc-200/80 bg-white p-1 dark:border-zinc-800 dark:bg-[#111114]">
+            {tabs.map(t => (
+              <button key={t.id} className={tab === t.id ? "btn !py-1.5 !px-3 text-xs" : "btn-ghost !border-0 !shadow-none !py-1.5 !px-3 text-xs"} onClick={() => setTab(t.id)}>
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      }
+    >
+      {tab === "create" && <ExamWizardSection collegeId={activeCol} initialMode="wizard" onDone={() => setTab("create")} />}
+      {tab === "users" && leader && <UserSection collegeId={activeCol} />}
+    </Page>
+  );
+}

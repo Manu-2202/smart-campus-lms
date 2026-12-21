@@ -1,0 +1,229 @@
+import { Server } from "socket.io";
+import http from "node:http";
+import jwt from "jsonwebtoken";
+import { env } from "../env.js";
+import { Attempt, Interview, User } from "../models.js";
+import { normalizeRole } from "./http.js";
+
+let io: Server | null = null;
+
+type LiveCamEntry = {
+  socketId: string;
+  userId: string;
+  name: string;
+  rollNo?: string;
+  collegeId: string;
+  departmentId?: string;
+  kind: "exam" | "interview";
+  sessionId: string;
+  title: string;
+  startedAt: string;
+};
+
+const liveCams = new Map<string, LiveCamEntry>();
+
+function canStaffWatch(u: { id: string; role: string; collegeId?: string; departmentId?: string }, cam: LiveCamEntry) {
+  if (!["super_admin", "college_admin", "hod", "faculty"].includes(u.role)) return false;
+  if (u.role === "super_admin") return true;
+  if (String(u.collegeId ?? "") !== cam.collegeId) return false;
+  if ((u.role === "hod" || u.role === "faculty") && u.departmentId && cam.departmentId && String(u.departmentId) !== cam.departmentId) {
+    return false;
+  }
+  return true;
+}
+
+export function initSockets(server: http.Server) {
+  const origins = [
+    ...env.CLIENT_ORIGIN.split(",").map(s => s.trim().replace(/\/$/, "")).filter(Boolean),
+    ...(env.RENDER_EXTERNAL_URL ? [env.RENDER_EXTERNAL_URL.trim().replace(/\/$/, "")] : []),
+  ];
+  io = new Server(server, { cors: { origin: origins.length <= 1 ? (origins[0] || true) : origins, credentials: true } });
+  io.use(async (socket, next) => {
+    try {
+      const raw = socket.handshake.headers.cookie ?? "";
+      const sid = raw.split(";").map(s => s.trim()).find(s => s.startsWith("sid="))?.slice(4);
+      const p = jwt.verify(decodeURIComponent(sid ?? ""), env.JWT_SECRET) as { sub: string };
+      const u = await User.findById(p.sub).select("name rollNo active role deletedAt collegeId departmentId");
+      if (!u || !u.active || u.deletedAt) return next(new Error("unauthorized"));
+      const role = normalizeRole(u.role);
+      (socket.data as any).user = {
+        id: String(u._id),
+        name: u.name,
+        rollNo: u.rollNo,
+        role,
+        collegeId: u.collegeId ? String(u.collegeId) : undefined,
+        departmentId: u.departmentId ? String(u.departmentId) : undefined,
+      };
+      next();
+    } catch { next(new Error("unauthorized")); }
+  });
+  io.on("connection", (s) => {
+    const u = (s.data as any).user;
+    s.join(`user:${u.id}`);
+    if (u.collegeId) s.join(`college:${u.collegeId}`);
+    if (u.role === "super_admin") s.join("monitor:global");
+    else if (u.role === "college_admin" && u.collegeId) s.join(`monitor:college:${u.collegeId}`);
+    else if ((u.role === "hod" || u.role === "faculty") && u.collegeId && u.departmentId) {
+      s.join(`monitor:dept:${u.collegeId}:${u.departmentId}`);
+    }
+    // Advisory only: the REST API stays authoritative for timers and state.
+    s.on("sync", (cb) => typeof cb === "function" && cb(Date.now()));
+
+    // WebRTC Virtual Interview signaling (strictly verified per tenant & participant)
+    s.on("interview:join", async (interviewId: string, cb?: (r: any) => void) => {
+      try {
+        const iv = await Interview.findOne({ _id: interviewId, deletedAt: { $exists: false } }).select("collegeId candidate interviewer status");
+        if (!iv) return cb?.({ ok: false, error: "Not found" });
+        if (iv.status === "terminated") return cb?.({ ok: false, error: "Terminated" });
+        if (u.role !== "super_admin" && String(iv.collegeId) !== String(u.collegeId)) return cb?.({ ok: false, error: "Forbidden" });
+        const allowed = u.role === "super_admin" || u.role === "college_admin" || String(iv.candidate) === u.id || String(iv.interviewer) === u.id;
+        if (!allowed) return cb?.({ ok: false, error: "Forbidden" });
+        const room = `interview:${interviewId}`;
+        await s.join(room);
+        (s.data as any).interviewRoom = room;
+        s.to(room).emit("interview:peer-joined", { userId: u.id, role: String(iv.candidate) === u.id ? "candidate" : "interviewer" });
+        cb?.({ ok: true });
+      } catch { cb?.({ ok: false, error: "Error joining room" }); }
+    });
+
+    const relay = (ev: string) => {
+      s.on(ev, (data: any) => {
+        const room = `interview:${data?.interviewId}`;
+        if ((s.data as any).interviewRoom === room) s.to(room).emit(ev, { ...data, from: u.id });
+      });
+    };
+    relay("webrtc:ready");
+    relay("webrtc:offer");
+    relay("webrtc:answer");
+    relay("webrtc:ice");
+    relay("interview:media-state");
+
+    // Live Camera Monitoring (WebRTC peer-to-peer stream to authorized staff; zero recording/storage)
+    s.on("cam:register", async (payload: { kind: "exam" | "interview"; sessionId: string }, cb?: (r: any) => void) => {
+      try {
+        if (!payload?.sessionId) return cb?.({ ok: false });
+        let entry: LiveCamEntry | null = null;
+        if (payload.kind === "exam") {
+          const att = await Attempt.findOne({ _id: payload.sessionId, student: u.id, status: "in_progress" })
+            .populate("exam", "title");
+          if (!att) return cb?.({ ok: false });
+          entry = {
+            socketId: s.id,
+            userId: u.id,
+            name: u.name,
+            rollNo: u.rollNo,
+            collegeId: String(att.collegeId),
+            departmentId: att.departmentId ? String(att.departmentId) : undefined,
+            kind: "exam",
+            sessionId: String(att._id),
+            title: (att.exam as any)?.title ?? "Examination",
+            startedAt: att.startedAt ? new Date(att.startedAt).toISOString() : new Date().toISOString(),
+          };
+        } else if (payload.kind === "interview") {
+          const iv = await Interview.findOne({
+            _id: payload.sessionId,
+            candidate: u.id,
+            status: { $in: ["scheduled", "in_progress"] },
+            deletedAt: { $exists: false },
+          });
+          if (!iv) return cb?.({ ok: false });
+          entry = {
+            socketId: s.id,
+            userId: u.id,
+            name: u.name,
+            rollNo: u.rollNo,
+            collegeId: String(iv.collegeId),
+            departmentId: iv.departmentId ? String(iv.departmentId) : undefined,
+            kind: "interview",
+            sessionId: String(iv._id),
+            title: iv.title,
+            startedAt: iv.startedAt ? new Date(iv.startedAt).toISOString() : new Date().toISOString(),
+          };
+        }
+        if (!entry) return cb?.({ ok: false });
+        liveCams.set(s.id, entry);
+        emitMonitor("cams:changed", { socketId: s.id, action: "up" }, { collegeId: entry.collegeId, departmentId: entry.departmentId });
+        cb?.({ ok: true });
+      } catch {
+        cb?.({ ok: false });
+      }
+    });
+
+    s.on("cam:unregister", () => {
+      const prev = liveCams.get(s.id);
+      if (prev) {
+        liveCams.delete(s.id);
+        emitMonitor("cams:changed", { socketId: s.id, action: "down" }, { collegeId: prev.collegeId, departmentId: prev.departmentId });
+      }
+    });
+
+    s.on("cams:list", (filter: { collegeId?: string } | undefined, cb?: (list: LiveCamEntry[]) => void) => {
+      if (typeof cb !== "function") return;
+      if (!["super_admin", "college_admin", "hod", "faculty"].includes(u.role)) return cb([]);
+      const list: LiveCamEntry[] = [];
+      for (const cam of liveCams.values()) {
+        if (!canStaffWatch(u, cam)) continue;
+        if (u.role === "super_admin" && filter?.collegeId && cam.collegeId !== filter.collegeId) continue;
+        list.push(cam);
+      }
+      cb(list);
+    });
+
+    s.on("cam:request", (data: { targetSocketId: string }) => {
+      const cam = liveCams.get(data?.targetSocketId);
+      if (!cam || !canStaffWatch(u, cam)) return;
+      io?.to(cam.socketId).emit("cam:request", { watcherSocketId: s.id });
+    });
+
+    s.on("cam:offer", (data: { to: string; sdp: any; sessionId?: string }) => {
+      const cam = liveCams.get(s.id);
+      if (!cam || !data?.to) return;
+      const target = io?.sockets.sockets.get(data.to);
+      const tu = (target?.data as any)?.user;
+      if (!tu || !canStaffWatch(tu, cam)) return;
+      io?.to(data.to).emit("cam:offer", { from: s.id, sdp: data.sdp, sessionId: cam.sessionId });
+    });
+
+    s.on("cam:answer", (data: { to: string; sdp: any }) => {
+      const cam = liveCams.get(data?.to);
+      if (!cam || !canStaffWatch(u, cam)) return;
+      io?.to(cam.socketId).emit("cam:answer", { from: s.id, sdp: data.sdp });
+    });
+
+    s.on("cam:ice", (data: { to: string; candidate: any }) => {
+      if (!data?.to || !data?.candidate) return;
+      // Only allow relaying between an active cam socket and an authorized staff watcher
+      const asCam = liveCams.get(s.id);
+      if (asCam) {
+        const target = io?.sockets.sockets.get(data.to);
+        const tu = (target?.data as any)?.user;
+        if (tu && canStaffWatch(tu, asCam)) io?.to(data.to).emit("cam:ice", { from: s.id, candidate: data.candidate });
+        return;
+      }
+      const targetCam = liveCams.get(data.to);
+      if (targetCam && canStaffWatch(u, targetCam)) {
+        io?.to(targetCam.socketId).emit("cam:ice", { from: s.id, candidate: data.candidate });
+      }
+    });
+
+    s.on("disconnect", () => {
+      const prev = liveCams.get(s.id);
+      if (prev) {
+        liveCams.delete(s.id);
+        emitMonitor("cams:changed", { socketId: s.id, action: "down" }, { collegeId: prev.collegeId, departmentId: prev.departmentId });
+      }
+    });
+  });
+}
+
+export const emitMonitor = (ev: string, payload: unknown, tenant?: { collegeId?: string; departmentId?: string }) => {
+  if (!io) return;
+  let target = io.to("monitor:global");
+  if (tenant?.collegeId) target = target.to(`monitor:college:${tenant.collegeId}`);
+  if (tenant?.collegeId && tenant?.departmentId) target = target.to(`monitor:dept:${tenant.collegeId}:${tenant.departmentId}`);
+  target.emit(ev, payload);
+};
+
+export const emitUser = (userId: string, ev: string, payload: unknown) => io?.to(`user:${userId}`).emit(ev, payload);
+export const emitCollege = (collegeId: string, ev: string, payload: unknown) => io?.to(`college:${collegeId}`).emit(ev, payload);
+export const emitInterview = (interviewId: string, ev: string, payload: unknown) => io?.to(`interview:${interviewId}`).emit(ev, payload);

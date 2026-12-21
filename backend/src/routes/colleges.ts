@@ -10,13 +10,26 @@ r.use(authenticate);
 
 const colSchema = z.object({
   name: z.string().min(2),
-  code: z.string().min(2).max(20),
+  code: z.string().min(2).max(20).optional(),
   domain: z.string().optional(),
   address: z.string().optional(),
   phone: z.string().optional(),
   email: z.string().email().optional().or(z.literal("")),
+  password: z.string().min(10, "Password must be at least 10 characters").optional(),
   active: z.boolean().default(true),
 });
+
+async function uniqueTutorCode(name: string, requested?: string): Promise<string> {
+  const base = (requested?.trim() || name.replace(/[^a-zA-Z0-9]/g, "") || "TUTOR").toUpperCase().slice(0, 12);
+  const cleanBase = base.length >= 2 ? base : (base + "T").padEnd(2, "X");
+  let candidate = cleanBase;
+  let n = 1;
+  while (await College.exists({ code: candidate })) {
+    n += 1;
+    candidate = `${cleanBase.slice(0, 16)}${n}`;
+  }
+  return candidate;
+}
 
 // Own college info for non-super-admin roles
 r.get("/me", ah(async (req, res) => {
@@ -44,7 +57,26 @@ r.get("/", requireRole("super_admin"), ah(async (_req, res) => {
 }));
 
 r.post("/", requireRole("super_admin"), validate(colSchema), ah(async (req, res) => {
-  const c = await College.create({ ...req.body, code: req.body.code.toUpperCase(), email: req.body.email || undefined });
+  const email = req.body.email ? req.body.email.trim().toLowerCase() : "";
+  if (req.body.password && !email) {
+    throw new ApiError(400, "EMAIL_REQUIRED", "Tutor email is required when creating login credentials");
+  }
+  if (email && req.body.password && await User.exists({ email, deletedAt: { $exists: false } })) {
+    throw new ApiError(409, "DUPLICATE", "An account with this email already exists");
+  }
+  const code = await uniqueTutorCode(req.body.name, req.body.code);
+  const { password: _pw, ...colData } = req.body;
+  const c = await College.create({ ...colData, code, email: email || undefined });
+  if (email && req.body.password) {
+    const adminUser = await User.create({
+      collegeId: c._id,
+      name: req.body.name.trim(),
+      email,
+      passwordHash: await argon2.hash(req.body.password, { type: argon2.argon2id }),
+      role: "college_admin",
+    });
+    await audit(req, "college.admin_create", "User", String(adminUser._id), { collegeId: String(c._id), autoCreated: true }, undefined, { collegeId: String(c._id) });
+  }
   await audit(req, "college.create", "College", String(c._id), { code: c.code });
   ok(res, c);
 }));

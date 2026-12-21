@@ -2,7 +2,7 @@ import { Server } from "socket.io";
 import http from "node:http";
 import jwt from "jsonwebtoken";
 import { env } from "../env.js";
-import { Attempt, Interview, User } from "../models.js";
+import { Attempt, Interview, OnlineClass, User } from "../models.js";
 import { normalizeRole } from "./http.js";
 
 let io: Server | null = null;
@@ -203,6 +203,66 @@ export function initSockets(server: http.Server) {
       const targetCam = liveCams.get(data.to);
       if (targetCam && canStaffWatch(u, targetCam)) {
         io?.to(targetCam.socketId).emit("cam:ice", { from: s.id, candidate: data.candidate });
+      }
+    });
+
+    // Live Online Classroom multi-peer WebRTC signaling
+    s.on("class:join", async (classId: string, cb?: (r: any) => void) => {
+      try {
+        const oc = await OnlineClass.findById(classId).lean();
+        if (!oc || oc.status === "cancelled") return cb?.({ ok: false });
+        if (u.role !== "super_admin" && String(oc.collegeId) !== String(u.collegeId)) return cb?.({ ok: false });
+        if (u.role === "student" && Array.isArray(oc.assignedUsers) && oc.assignedUsers.length > 0 && !oc.assignedUsers.some(id => String(id) === u.id)) {
+          return cb?.({ ok: false });
+        }
+        const room = `class:${classId}`;
+        s.join(room);
+        const peers: { socketId: string; userId: string; name: string; role: string }[] = [];
+        for (const sid of io?.sockets.adapter.rooms.get(room) ?? []) {
+          if (sid === s.id) continue;
+          const sock = io?.sockets.sockets.get(sid);
+          const pu = (sock?.data as any)?.user;
+          if (pu) peers.push({ socketId: sid, userId: pu.id, name: pu.name, role: pu.role });
+        }
+        s.to(room).emit("class:peer-joined", { socketId: s.id, userId: u.id, name: u.name, role: u.role });
+        cb?.({ ok: true, peers });
+      } catch {
+        cb?.({ ok: false });
+      }
+    });
+
+    s.on("class:leave", (classId: string) => {
+      s.leave(`class:${classId}`);
+      s.to(`class:${classId}`).emit("class:peer-left", { socketId: s.id });
+    });
+
+    s.on("class:offer", (d: { to: string; sdp: any; classId: string }) => {
+      if (d?.to) io?.to(d.to).emit("class:offer", { from: s.id, userId: u.id, name: u.name, role: u.role, sdp: d.sdp });
+    });
+    s.on("class:answer", (d: { to: string; sdp: any }) => {
+      if (d?.to) io?.to(d.to).emit("class:answer", { from: s.id, sdp: d.sdp });
+    });
+    s.on("class:ice", (d: { to: string; candidate: any }) => {
+      if (d?.to) io?.to(d.to).emit("class:ice", { from: s.id, candidate: d.candidate });
+    });
+    s.on("class:media-state", (d: { classId: string; mic: boolean; cam: boolean }) => {
+      if (d?.classId) s.to(`class:${d.classId}`).emit("class:media-state", { socketId: s.id, mic: !!d.mic, cam: !!d.cam });
+    });
+    s.on("class:chat", (d: { classId: string; text: string }) => {
+      if (d?.classId && d?.text?.trim()) {
+        io?.to(`class:${d.classId}`).emit("class:chat", {
+          id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          name: u.name,
+          role: u.role,
+          text: d.text.trim().slice(0, 500),
+          at: new Date().toISOString(),
+        });
+      }
+    });
+
+    s.on("disconnecting", () => {
+      for (const room of s.rooms) {
+        if (room.startsWith("class:")) s.to(room).emit("class:peer-left", { socketId: s.id });
       }
     });
 

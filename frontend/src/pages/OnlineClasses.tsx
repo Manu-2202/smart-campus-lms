@@ -63,8 +63,8 @@ export default function OnlineClasses() {
   const createClass = async () => {
     if (!sa && !activeCol) { toast.warning("Select a tutor", "Choose a tutor before creating a class."); return; }
     if (!f.title.trim()) { toast.warning("Class title required", "Enter the online class topic."); return; }
-    if (!/^https?:\/\/.+/i.test(f.meetUrl.trim())) {
-      toast.warning("Valid Meet link required", "Paste your Google Meet URL starting with https:// (e.g. https://meet.google.com/abc-defg-hij).");
+    if (f.meetUrl.trim() && !/^https?:\/\/.+/i.test(f.meetUrl.trim())) {
+      toast.warning("Invalid URL", "If pasting a link, start with https:// — or leave blank to auto-create one.");
       return;
     }
     if (!f.scheduledAt) { toast.warning("Schedule required", "Choose the class start date and time."); return; }
@@ -75,15 +75,15 @@ export default function OnlineClasses() {
         ...(activeCol ? { collegeId: activeCol } : {}),
         title: f.title.trim(),
         description: f.description.trim() || undefined,
-        meetUrl: f.meetUrl.trim(),
+        ...(f.meetUrl.trim() ? { meetUrl: f.meetUrl.trim() } : {}),
         scheduledAt: new Date(f.scheduledAt).toISOString(),
         durationMin: Number(f.durationMin || 60),
         assignedUsers: f.assignedUsers,
         notifyUsers: f.notifyUsers,
       });
       toast.success(
-        "Online class created",
-        `Shared with ${res.recipients ?? 0} user(s)${res.emailSent ? ` · ${res.emailSent} email(s) sent` : ""}.`
+        "Online class & link created",
+        `Ready to share with ${res.recipients ?? 0} user(s)${res.emailSent ? ` · ${res.emailSent} email(s) sent` : ""}.`
       );
       setShareItem(res.item);
       setF(blank);
@@ -178,11 +178,11 @@ export default function OnlineClasses() {
             />
 
             <FormInput
-              label="Google Meet Link *"
-              placeholder="https://meet.google.com/abc-defg-hij"
+              label="Meeting Link (Optional — auto-created if blank)"
+              placeholder="Leave blank to auto-create Live Class link, or paste Google Meet URL"
               value={f.meetUrl}
               onChange={e => setF({ ...f, meetUrl: e.target.value })}
-              hint="Click 'New Meet ↗' above to generate a Google Meet link, or paste an existing Meet URL."
+              hint="Leave empty and click Create Class & Share Link to auto-generate a Smart Campus live video classroom URL."
             />
 
             <div className="grid grid-cols-2 gap-2.5">

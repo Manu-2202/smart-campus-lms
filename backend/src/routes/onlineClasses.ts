@@ -1,5 +1,7 @@
+import crypto from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../env.js";
 import { ApiError, ah, audit, authenticate, ok, staff, validate } from "../lib/http.js";
 import { requireRole, resolveCollegeScope, tenantQuery, verifyResourceOwnership } from "../lib/authz.js";
 import { College, EmailLog, Notification, OnlineClass, User } from "../models.js";
@@ -15,7 +17,7 @@ const classSchema = z.object({
   collegeId: z.string().optional(),
   title: z.string().min(2, "Class title is required"),
   description: z.string().max(1500).optional(),
-  meetUrl: z.string().url("Enter a valid Google Meet / meeting URL (https://...)").refine(u => /^https?:\/\//i.test(u), "URL must start with http:// or https://"),
+  meetUrl: z.string().trim().optional().refine(v => !v || /^https?:\/\/.+/i.test(v), "URL must start with http:// or https://"),
   scheduledAt: z.coerce.date(),
   durationMin: z.coerce.number().int().min(5).max(480).default(60),
   assignedUsers: z.array(z.string()).default([]),
@@ -37,6 +39,22 @@ r.get("/", ah(async (req, res) => {
     .populate("createdBy", "name email")
     .populate("assignedUsers", "name email rollNo");
   ok(res, items);
+}));
+
+r.get("/:id", ah(async (req, res) => {
+  const oc = await OnlineClass.findById(req.params.id)
+    .populate("collegeId", "name code")
+    .populate("createdBy", "name email")
+    .populate("assignedUsers", "name email rollNo");
+  if (!oc) throw new ApiError(404, "NOT_FOUND", "Online class not found");
+  const u = req.user!;
+  if (u.role !== "super_admin" && String((oc.collegeId as any)?._id ?? oc.collegeId) !== String(u.collegeId)) {
+    throw new ApiError(403, "TENANT_FORBIDDEN", "Cross-tutor access denied");
+  }
+  if (u.role === "student" && oc.assignedUsers?.length && !oc.assignedUsers.some((x: any) => String(x._id ?? x) === u.id)) {
+    throw new ApiError(403, "FORBIDDEN", "You are not assigned to this online class");
+  }
+  ok(res, oc);
 }));
 
 r.post("/", requireRole(...staff), validate(classSchema), ah(async (req, res) => {
@@ -99,14 +117,17 @@ r.post("/", requireRole(...staff), validate(classSchema), ah(async (req, res) =>
   let emailSkipped = 0;
   let emailFailed = 0;
   const whenText = new Date(scheduledAt).toLocaleString();
+  const baseOrigin = (req.get("origin") || env.RENDER_EXTERNAL_URL || env.CLIENT_ORIGIN.split(",")[0] || "http://localhost:5173").trim().replace(/\/$/, "");
 
   for (const g of groups) {
+    const roomCode = crypto.randomBytes(4).toString("hex").toUpperCase();
     const oc = await OnlineClass.create({
       collegeId: g.cid,
       departmentId: req.user!.departmentId,
       title: title.trim(),
       description: description?.trim() || undefined,
-      meetUrl: meetUrl.trim(),
+      meetUrl: meetUrl?.trim() || "",
+      roomCode,
       scheduledAt,
       durationMin,
       assignedUsers: g.specificIds,
@@ -114,6 +135,11 @@ r.post("/", requireRole(...staff), validate(classSchema), ah(async (req, res) =>
       createdBy: req.user!.id,
       notifySentCount: notifyUsers ? g.users.length : 0,
     });
+    const joinLink = meetUrl?.trim() || `${baseOrigin}/class/${String(oc._id)}`;
+    if (!meetUrl?.trim()) {
+      oc.meetUrl = joinLink;
+      await oc.save();
+    }
     if (!firstCreated) firstCreated = oc;
     totalRecipients += g.users.length;
 
@@ -122,7 +148,7 @@ r.post("/", requireRole(...staff), validate(classSchema), ah(async (req, res) =>
         collegeId: g.cid,
         user: u._id,
         title: `Online Class: ${title.trim()}`,
-        body: `Scheduled at ${whenText} (${durationMin} min). Join link: ${meetUrl.trim()}`,
+        body: `Scheduled at ${whenText} (${durationMin} min). Join link: ${joinLink}`,
         type: "online_class",
       }))).catch(() => {});
 
@@ -130,8 +156,8 @@ r.post("/", requireRole(...staff), validate(classSchema), ah(async (req, res) =>
         const html = `<div style="font-family:sans-serif;line-height:1.5">
           <h3>Online Class Invitation: ${esc(title.trim())}</h3>
           <p>${description ? esc(description.trim()) + "<br/>" : ""}<b>Scheduled:</b> ${esc(whenText)} (${durationMin} min)</p>
-          <p><a href="${esc(meetUrl.trim())}" style="display:inline-block;padding:10px 18px;background:#4F46E5;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Join Google Meet Class</a></p>
-          <p style="font-size:12px;color:#64748b">Direct link: ${esc(meetUrl.trim())}</p>
+          <p><a href="${esc(joinLink)}" style="display:inline-block;padding:10px 18px;background:#4F46E5;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Join Live Online Class</a></p>
+          <p style="font-size:12px;color:#64748b">Direct link: ${esc(joinLink)}</p>
         </div>`;
         for (const u of g.users) {
           const log = await EmailLog.create({

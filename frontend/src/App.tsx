@@ -17,6 +17,7 @@ import Videos from "./pages/Videos";
 import Placements from "./pages/Placements";
 import LiveCams from "./pages/LiveCams";
 import Logs from "./pages/Logs";
+import LiveClassRoom from "./pages/LiveClassRoom";
 import Manage from "./pages/Manage";
 import OnlineClasses from "./pages/OnlineClasses";
 import Profile from "./pages/Profile";
@@ -123,6 +124,7 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/exam/:attemptId" element={<ExamRoom />} />
       <Route path="/interview/:interviewId" element={<InterviewRoom />} />
+      <Route path="/class/:classId" element={<LiveClassRoom />} />
       <Route element={<Shell />}>
         <Route index element={<Dashboard />} />
         <Route path="colleges" element={<Guard ok={isSuperAdmin(me?.role)}><Colleges /></Guard>} />

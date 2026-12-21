@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
-  Calendar, Copy, ExternalLink, Link2, MonitorPlay,
+  Calendar, Copy, Link2, MonitorPlay,
   Share2, Users, Video,
 } from "lucide-react";
 import { get, send } from "../lib/api";
@@ -19,6 +20,8 @@ const STATUS_TONE: Record<string, "info" | "success" | "neutral" | "danger"> = {
   completed: "neutral",
   cancelled: "danger",
 };
+
+const classJoinUrl = (c: any) => `${window.location.origin}/class/${c._id}`;
 
 export default function OnlineClasses() {
   const { me } = useAuth();
@@ -40,7 +43,6 @@ export default function OnlineClasses() {
   const blank = {
     title: "",
     description: "",
-    meetUrl: "",
     scheduledAt: "",
     durationMin: 60,
     assignedUsers: [] as string[],
@@ -51,7 +53,7 @@ export default function OnlineClasses() {
   const [shareItem, setShareItem] = useState<any>(null);
   const [editing, setEditing] = useState<any>(null);
 
-  const copyMeetLink = async (url: string, label = "Google Meet link copied") => {
+  const copyClassLink = async (url: string, label = "Class join link copied") => {
     try {
       await navigator.clipboard.writeText(url);
       toast.success(label, url);
@@ -63,10 +65,6 @@ export default function OnlineClasses() {
   const createClass = async () => {
     if (!sa && !activeCol) { toast.warning("Select a tutor", "Choose a tutor before creating a class."); return; }
     if (!f.title.trim()) { toast.warning("Class title required", "Enter the online class topic."); return; }
-    if (f.meetUrl.trim() && !/^https?:\/\/.+/i.test(f.meetUrl.trim())) {
-      toast.warning("Invalid URL", "If pasting a link, start with https:// — or leave blank to auto-create one.");
-      return;
-    }
     if (!f.scheduledAt) { toast.warning("Schedule required", "Choose the class start date and time."); return; }
 
     setBusy(true);
@@ -75,15 +73,14 @@ export default function OnlineClasses() {
         ...(activeCol ? { collegeId: activeCol } : {}),
         title: f.title.trim(),
         description: f.description.trim() || undefined,
-        ...(f.meetUrl.trim() ? { meetUrl: f.meetUrl.trim() } : {}),
         scheduledAt: new Date(f.scheduledAt).toISOString(),
         durationMin: Number(f.durationMin || 60),
         assignedUsers: f.assignedUsers,
         notifyUsers: f.notifyUsers,
       });
       toast.success(
-        "Online class & link created",
-        `Ready to share with ${res.recipients ?? 0} user(s)${res.emailSent ? ` · ${res.emailSent} email(s) sent` : ""}.`
+        "Online class created",
+        `Live classroom link generated for ${res.recipients ?? 0} user(s)${res.emailSent ? ` · ${res.emailSent} email(s) sent` : ""}.`
       );
       setShareItem(res.item);
       setF(blank);
@@ -109,7 +106,6 @@ export default function OnlineClasses() {
       await send(`/online-classes/${editing._id}`, {
         title: editing.title,
         description: editing.description || undefined,
-        meetUrl: editing.meetUrl,
         scheduledAt: new Date(editing.scheduledAt).toISOString(),
         durationMin: Number(editing.durationMin || 60),
         status: editing.status,
@@ -121,7 +117,7 @@ export default function OnlineClasses() {
   };
 
   const delClass = async (c: any) => {
-    const ok = await confirm({ variant: "delete", title: `Delete "${c.title}"?`, description: "This permanently removes the online class and Meet invite.", confirmLabel: "Delete Class" });
+    const ok = await confirm({ variant: "delete", title: `Delete "${c.title}"?`, description: "This permanently removes the online class.", confirmLabel: "Delete Class" });
     if (!ok) return;
     await send(`/online-classes/${c._id}`, {}, "DELETE");
     toast.success("Online class deleted");
@@ -134,8 +130,8 @@ export default function OnlineClasses() {
     <Page
       title="Online Classes"
       subtitle={staff
-        ? "Create online classes, paste a Google Meet link, send invites to specific users, or copy the share link for others"
-        : "Your assigned live classes and Google Meet joining links"}
+        ? "Create live video classes with auto-generated room links, invite selected users, or copy the link to share"
+        : "Your scheduled live video classes"}
       actions={
         sa ? (
           <select className="input !w-52 text-xs" value={collegeFilter} onChange={e => { setCollegeFilter(e.target.value); setF(p => ({ ...p, assignedUsers: [] })); }}>
@@ -149,25 +145,14 @@ export default function OnlineClasses() {
         <div className="grid gap-5 lg:grid-cols-12">
           {/* Create Class & Select Users */}
           <div className="card lg:col-span-5 space-y-3.5 h-fit">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60">
-                  <MonitorPlay size={18} />
-                </div>
-                <div>
-                  <h3 className="font-semibold">Create Online Class</h3>
-                  <p className="text-xs text-slate-500">Google Meet link + targeted user invites</p>
-                </div>
+            <div className="flex items-center gap-2.5">
+              <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60">
+                <MonitorPlay size={18} />
               </div>
-              <a
-                href="https://meet.google.com/new"
-                target="_blank"
-                rel="noreferrer"
-                className="btn-ghost !py-1 !px-2.5 text-xs"
-                title="Create a new Google Meet link in a new tab, then paste it below"
-              >
-                <Video size={13} /> New Meet ↗
-              </a>
+              <div>
+                <h3 className="font-semibold">Create Online Class</h3>
+                <p className="text-xs text-slate-500">Auto-creates a live classroom link + targeted invites</p>
+              </div>
             </div>
 
             <FormInput
@@ -175,14 +160,6 @@ export default function OnlineClasses() {
               placeholder="e.g. DSA Live Doubt Session"
               value={f.title}
               onChange={e => setF({ ...f, title: e.target.value })}
-            />
-
-            <FormInput
-              label="Meeting Link (Optional — auto-created if blank)"
-              placeholder="Leave blank to auto-create Live Class link, or paste Google Meet URL"
-              value={f.meetUrl}
-              onChange={e => setF({ ...f, meetUrl: e.target.value })}
-              hint="Leave empty and click Create Class & Share Link to auto-generate a Smart Campus live video classroom URL."
             />
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -209,13 +186,13 @@ export default function OnlineClasses() {
 
             <ToggleSwitch
               label="Send Notification & Email"
-              description="Deliver the Google Meet link directly to selected users"
+              description="Deliver the live classroom link directly to selected users"
               checked={f.notifyUsers}
               onChange={v => setF({ ...f, notifyUsers: v })}
             />
 
             <button type="button" className="btn w-full" disabled={busy} onClick={createClass}>
-              {busy ? "Creating & Sharing…" : `Create Class & Share Link (${f.assignedUsers.length ? `${f.assignedUsers.length} User(s)` : "All Users"})`}
+              {busy ? "Creating Classroom…" : `Create Class & Share Link (${f.assignedUsers.length ? `${f.assignedUsers.length} User(s)` : "All Users"})`}
             </button>
           </div>
 
@@ -225,8 +202,8 @@ export default function OnlineClasses() {
               rows={rows}
               rowKey={(c: any) => c._id}
               loading={classes.isLoading}
-              searchPlaceholder="Search class title, Meet link, or user…"
-              searchValue={(c: any) => `${c.title} ${c.meetUrl} ${c.collegeId?.name ?? ""}`}
+              searchPlaceholder="Search class title, tutor, or user…"
+              searchValue={(c: any) => `${c.title} ${c.collegeId?.name ?? ""}`}
               emptyText="No online classes created yet"
               columns={[
                 {
@@ -267,19 +244,19 @@ export default function OnlineClasses() {
                 },
                 {
                   key: "actions",
-                  label: "Meet Link",
+                  label: "Classroom",
                   className: "text-right",
                   render: (c: any) => (
                     <div className="flex items-center justify-end gap-1">
-                      <a href={c.meetUrl} target="_blank" rel="noreferrer" className="btn !py-1 !px-2 text-xs">
-                        <ExternalLink size={12} /> Join
-                      </a>
-                      <button type="button" className="btn-ghost !py-1 !px-2 text-xs" onClick={() => setShareItem(c)} title="Copy & share Google Meet link">
+                      <Link to={`/class/${c._id}`} className="btn !py-1 !px-2 text-xs">
+                        <Video size={12} /> Join
+                      </Link>
+                      <button type="button" className="btn-ghost !py-1 !px-2 text-xs" onClick={() => setShareItem(c)} title="Copy & share live class link">
                         <Share2 size={12} /> Share
                       </button>
                       <DropdownMenu
                         actions={[
-                          { label: "Copy Meet Link", onClick: () => copyMeetLink(c.meetUrl) },
+                          { label: "Copy Class Link", onClick: () => copyClassLink(classJoinUrl(c)) },
                           { label: "Mark Live", onClick: () => setStatus(c, "live") },
                           { label: "Mark Completed", onClick: () => setStatus(c, "completed") },
                           {
@@ -320,14 +297,14 @@ export default function OnlineClasses() {
                   </div>
                   {c.description && <p className="text-xs text-slate-600 dark:text-slate-300">{c.description}</p>}
                   <div className="truncate rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-indigo-600 dark:bg-slate-900 dark:text-indigo-400">
-                    {c.meetUrl}
+                    {classJoinUrl(c)}
                   </div>
                 </div>
                 <div className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <a href={c.meetUrl} target="_blank" rel="noreferrer" className="btn flex-1 text-xs">
-                    <ExternalLink size={13} /> Join Google Meet
-                  </a>
-                  <button type="button" className="btn-ghost text-xs" onClick={() => copyMeetLink(c.meetUrl)}>
+                  <Link to={`/class/${c._id}`} className="btn flex-1 text-xs">
+                    <Video size={13} /> Join Live Class
+                  </Link>
+                  <button type="button" className="btn-ghost text-xs" onClick={() => copyClassLink(classJoinUrl(c))}>
                     <Copy size={13} /> Copy
                   </button>
                 </div>
@@ -339,13 +316,13 @@ export default function OnlineClasses() {
 
       {/* Share Invite Link Modal */}
       {shareItem && (
-        <Modal title={`Share Class Link — ${shareItem.title}`} subtitle="Copy this Google Meet link or invite text to share with anyone" onClose={() => setShareItem(null)}>
+        <Modal title={`Share Class Link — ${shareItem.title}`} subtitle="Copy this live classroom link or invite message to share with others" onClose={() => setShareItem(null)}>
           <div className="space-y-3">
             <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-500">Google Meet URL</label>
+              <label className="text-xs font-medium text-slate-500">Live Classroom URL</label>
               <div className="flex gap-2">
-                <input className="input font-mono text-xs flex-1" readOnly value={shareItem.meetUrl} />
-                <button type="button" className="btn text-xs shrink-0" onClick={() => copyMeetLink(shareItem.meetUrl)}>
+                <input className="input font-mono text-xs flex-1" readOnly value={classJoinUrl(shareItem)} />
+                <button type="button" className="btn text-xs shrink-0" onClick={() => copyClassLink(classJoinUrl(shareItem))}>
                   <Link2 size={13} /> Copy URL
                 </button>
               </div>
@@ -355,18 +332,23 @@ export default function OnlineClasses() {
               <textarea
                 className="input h-24 text-xs"
                 readOnly
-                value={`Online Class: ${shareItem.title}\nWhen: ${fmt(shareItem.scheduledAt)} (${shareItem.durationMin} min)\nJoin Google Meet: ${shareItem.meetUrl}`}
+                value={`Online Class: ${shareItem.title}\nWhen: ${fmt(shareItem.scheduledAt)} (${shareItem.durationMin} min)\nJoin Live Class: ${classJoinUrl(shareItem)}`}
               />
             </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                className="btn-ghost text-xs"
-                onClick={() => copyMeetLink(`Online Class: ${shareItem.title}\nWhen: ${fmt(shareItem.scheduledAt)} (${shareItem.durationMin} min)\nJoin Google Meet: ${shareItem.meetUrl}`, "Full invite copied")}
-              >
-                <Copy size={13} /> Copy Full Invite
-              </button>
-              <button type="button" className="btn text-xs" onClick={() => setShareItem(null)}>Done</button>
+            <div className="flex justify-between gap-2">
+              <Link to={`/class/${shareItem._id}`} className="btn-ghost text-xs" onClick={() => setShareItem(null)}>
+                <Video size={13} /> Enter Classroom Now
+              </Link>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="btn-ghost text-xs"
+                  onClick={() => copyClassLink(`Online Class: ${shareItem.title}\nWhen: ${fmt(shareItem.scheduledAt)} (${shareItem.durationMin} min)\nJoin Live Class: ${classJoinUrl(shareItem)}`, "Full invite copied")}
+                >
+                  <Copy size={13} /> Copy Invite
+                </button>
+                <button type="button" className="btn text-xs" onClick={() => setShareItem(null)}>Done</button>
+              </div>
             </div>
           </div>
         </Modal>
@@ -375,7 +357,6 @@ export default function OnlineClasses() {
       {editing && (
         <Modal title="Edit Online Class" onClose={() => setEditing(null)}>
           <FormInput label="Title" value={editing.title} onChange={e => setEditing({ ...editing, title: e.target.value })} />
-          <FormInput label="Google Meet Link" value={editing.meetUrl} onChange={e => setEditing({ ...editing, meetUrl: e.target.value })} />
           <div className="grid grid-cols-2 gap-2.5">
             <FormInput label="Start Time" type="datetime-local" value={editing.scheduledAt} onChange={e => setEditing({ ...editing, scheduledAt: e.target.value })} />
             <FormInput label="Duration (min)" type="number" value={editing.durationMin} onChange={e => setEditing({ ...editing, durationMin: e.target.value })} />

@@ -3,7 +3,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { GraduationCap } from "lucide-react";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { send } from "../lib/api";
 import { FormInput, PasswordInput } from "../components/FormFields";
@@ -15,6 +15,7 @@ const schema = z.object({
 
 export default function Login() {
   const nav = useNavigate();
+  const [sp] = useSearchParams();
   const qc = useQueryClient();
   const [err, setErr] = useState("");
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<z.infer<typeof schema>>({
@@ -39,7 +40,8 @@ export default function Login() {
             try {
               await send("/auth/login", v);
               await qc.invalidateQueries({ queryKey: ["me"] });
-              nav("/");
+              const next = sp.get("next");
+              nav(next && next.startsWith("/") ? next : "/");
             } catch (e: any) {
               setErr(e.message);
             }

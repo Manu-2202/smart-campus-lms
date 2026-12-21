@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { io, Socket } from "socket.io-client";
 import {
   Camera, CameraOff, Copy, MessageSquare, Mic, MicOff,
@@ -49,7 +49,8 @@ function PeerVideo({ tile }: { tile: PeerTile }) {
 export default function LiveClassRoom() {
   const { classId } = useParams();
   const nav = useNavigate();
-  const { me } = useAuth();
+  const loc = useLocation();
+  const { me, loading } = useAuth();
   const toast = useToast();
   const staff = isStaff(me?.role);
 
@@ -71,10 +72,11 @@ export default function LiveClassRoom() {
   const pcsRef = useRef<Record<string, RTCPeerConnection>>({});
 
   useEffect(() => {
+    if (!me) return;
     get(`/online-classes/${classId}`)
       .then(setCls)
       .catch((e: any) => setErr(e?.message || "Failed to load online class"));
-  }, [classId]);
+  }, [classId, me]);
 
   const stopAll = () => {
     Object.values(pcsRef.current).forEach(pc => { try { pc.close(); } catch { /* ignore */ } });
@@ -269,6 +271,13 @@ export default function LiveClassRoom() {
   };
 
   const shareUrl = `${window.location.origin}/class/${classId}`;
+
+  if (loading) {
+    return <div className="grid min-h-screen place-items-center bg-[#0B1120] text-sm text-slate-300">Checking session…</div>;
+  }
+  if (!me) {
+    return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname)}`} replace />;
+  }
 
   if (err && !joined) {
     return (

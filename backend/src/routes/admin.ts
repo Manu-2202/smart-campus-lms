@@ -24,9 +24,10 @@ r.get("/dashboard", ah(async (req, res) => {
   if (u.role === "super_admin") {
     const cid = resolveCollegeScope(req, req.query.collegeId);
     const colFilter = cid ? { collegeId: cid } : {};
-    const [colleges, activeColleges, departments, students, faculty, hods, collegeAdmins, videos, upcoming, activeSessions, publishedResults, placements, announcements, mailStats, perCollege] = await Promise.all([
+    const [colleges, activeColleges, selectedCollege, departments, students, faculty, hods, collegeAdmins, videos, upcoming, activeSessions, publishedResults, placements, announcements, mailStats, perCollege] = await Promise.all([
       College.countDocuments({ deletedAt: { $exists: false } }),
       College.countDocuments({ active: true, deletedAt: { $exists: false } }),
+      cid ? College.findById(cid).select("name code active") : Promise.resolve(null),
       Department.countDocuments({ ...colFilter, deletedAt: { $exists: false } }),
       User.countDocuments({ ...colFilter, role: "student", deletedAt: { $exists: false } }),
       User.countDocuments({ ...colFilter, role: "faculty", deletedAt: { $exists: false } }),
@@ -40,19 +41,26 @@ r.get("/dashboard", ah(async (req, res) => {
       Announcement.countDocuments(colFilter),
       EmailLog.aggregate([...(cid ? [{ $match: { collegeId: oid(cid) } }] : []), { $group: { _id: "$status", n: { $sum: 1 } } }]),
       College.aggregate([
-        { $match: { deletedAt: { $exists: false } } },
+        { $match: { ...(cid ? { _id: oid(cid) } : {}), deletedAt: { $exists: false } } },
         { $lookup: { from: "users", localField: "_id", foreignField: "collegeId", as: "u" } },
         { $lookup: { from: "departments", localField: "_id", foreignField: "collegeId", as: "d" } },
+        { $lookup: { from: "exams", localField: "_id", foreignField: "collegeId", as: "ex" } },
+        { $lookup: { from: "interviews", localField: "_id", foreignField: "collegeId", as: "iv" } },
+        { $lookup: { from: "onlineclasses", localField: "_id", foreignField: "collegeId", as: "oc" } },
         { $project: {
           name: 1, code: 1, active: 1,
-          departments: { $size: "$d" },
-          students: { $size: { $filter: { input: "$u", as: "x", cond: { $eq: ["$$x.role", "student"] } } } },
-          faculty: { $size: { $filter: { input: "$u", as: "x", cond: { $in: ["$$x.role", ["faculty", "hod"]] } } } },
+          departments: { $size: { $filter: { input: "$d", as: "x", cond: { $not: ["$$x.deletedAt"] } } } },
+          students: { $size: { $filter: { input: "$u", as: "x", cond: { $and: [{ $eq: ["$$x.role", "student"] }, { $not: ["$$x.deletedAt"] }] } } } },
+          faculty: { $size: { $filter: { input: "$u", as: "x", cond: { $and: [{ $in: ["$$x.role", ["faculty", "hod"]] }, { $not: ["$$x.deletedAt"] }] } } } },
+          exams: { $size: { $filter: { input: "$ex", as: "x", cond: { $not: ["$$x.deletedAt"] } } } },
+          interviews: { $size: { $filter: { input: "$iv", as: "x", cond: { $not: ["$$x.deletedAt"] } } } },
+          onlineClasses: { $size: "$oc" },
         } },
+        { $sort: { students: -1, name: 1 } },
       ]),
     ]);
     return ok(res, {
-      role: "super_admin", colleges, activeColleges, departments, students, faculty, hods, collegeAdmins,
+      role: "super_admin", college: selectedCollege, colleges, activeColleges, departments, students, faculty, hods, collegeAdmins,
       videos, upcomingExams: upcoming, activeSessions, publishedResults, placements, announcements, mailStats, perCollege,
       health: { db: mongoose.connection.readyState === 1 ? "up" : "down", uptimeSec: Math.round(process.uptime()) },
     });

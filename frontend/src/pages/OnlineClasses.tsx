@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Calendar, Copy, ExternalLink, Link2, MonitorPlay,
   Share2, Users, Video,
@@ -30,9 +30,6 @@ export default function OnlineClasses() {
 
   const [collegeFilter, setCollegeFilter] = useState("");
   const colleges = useQuery({ queryKey: ["colleges"], queryFn: () => get("/colleges"), enabled: sa });
-  useEffect(() => {
-    if (sa && colleges.data?.length && !collegeFilter) setCollegeFilter(colleges.data[0]._id);
-  }, [sa, colleges.data, collegeFilter]);
   const activeCol = sa ? collegeFilter : (me?.collegeId ?? "");
 
   const classes = useQuery({
@@ -64,7 +61,7 @@ export default function OnlineClasses() {
   };
 
   const createClass = async () => {
-    if (!activeCol) { toast.warning("Select a tutor", "Choose a tutor before creating a class."); return; }
+    if (!sa && !activeCol) { toast.warning("Select a tutor", "Choose a tutor before creating a class."); return; }
     if (!f.title.trim()) { toast.warning("Class title required", "Enter the online class topic."); return; }
     if (!/^https?:\/\/.+/i.test(f.meetUrl.trim())) {
       toast.warning("Valid Meet link required", "Paste your Google Meet URL starting with https:// (e.g. https://meet.google.com/abc-defg-hij).");
@@ -75,7 +72,7 @@ export default function OnlineClasses() {
     setBusy(true);
     try {
       const res = await send("/online-classes", {
-        collegeId: activeCol,
+        ...(activeCol ? { collegeId: activeCol } : {}),
         title: f.title.trim(),
         description: f.description.trim() || undefined,
         meetUrl: f.meetUrl.trim(),
@@ -142,6 +139,7 @@ export default function OnlineClasses() {
       actions={
         sa ? (
           <select className="input !w-52 text-xs" value={collegeFilter} onChange={e => { setCollegeFilter(e.target.value); setF(p => ({ ...p, assignedUsers: [] })); }}>
+            <option value="">All Tutors / Colleges</option>
             {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name} ({c.code})</option>)}
           </select>
         ) : undefined
@@ -199,7 +197,7 @@ export default function OnlineClasses() {
 
             <div>
               <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-                Select Specific Users (leave unchecked for all users under this tutor)
+                Select Specific Users (search by name, email, or tutor/college name to add all members)
               </div>
               <StudentAssigner
                 selected={f.assignedUsers}

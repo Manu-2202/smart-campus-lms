@@ -10,7 +10,7 @@ import {
   Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { get, send } from "../lib/api";
-import { isAdmin, isStaff, useAuth } from "../lib/auth";
+import { isAdmin, isStaff, isSuperAdmin, useAuth } from "../lib/auth";
 import {
   EmptyState, ErrorBox, LoadingSkeleton, Modal, StatusBadge, fmt,
   useConfirm, useToast,
@@ -31,14 +31,18 @@ export default function Dashboard() {
   const toast = useToast();
   const { confirm } = useConfirm();
   const staff = isStaff(me?.role);
+  const sa = isSuperAdmin(me?.role);
+  const [collegeId, setCollegeId] = useState("");
+  const colleges = useQuery({ queryKey: ["colleges"], queryFn: () => get("/colleges"), enabled: sa });
+  const cf = sa && collegeId ? { collegeId } : undefined;
 
-  const { data, isLoading, error, refetch } = useQuery({ queryKey: ["dash"], queryFn: () => get("/admin/dashboard") });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ["dash", collegeId || "all"], queryFn: () => get("/admin/dashboard", cf) });
   const notes = useQuery({ queryKey: ["notes"], queryFn: () => get("/admin/notifications"), enabled: staff });
-  const sessions = useQuery({ queryKey: ["dash-sessions"], queryFn: () => get("/proctoring/sessions"), enabled: staff });
-  const exams = useQuery({ queryKey: ["dash-exams"], queryFn: () => get("/examinations", { pageSize: 100 }), enabled: staff });
-  const interviews = useQuery({ queryKey: ["dash-interviews"], queryFn: () => get("/interviews") });
-  const events = useQuery({ queryKey: ["dash-events"], queryFn: () => get("/proctoring/events", { pageSize: 50 }), enabled: staff });
-  const recentUsers = useQuery({ queryKey: ["dash-users"], queryFn: () => get("/admin/users", { role: "student", pageSize: 6 }), enabled: staff });
+  const sessions = useQuery({ queryKey: ["dash-sessions", collegeId || "all"], queryFn: () => get("/proctoring/sessions", cf), enabled: staff });
+  const exams = useQuery({ queryKey: ["dash-exams", collegeId || "all"], queryFn: () => get("/examinations", { ...(cf ?? {}), pageSize: 100 }), enabled: staff });
+  const interviews = useQuery({ queryKey: ["dash-interviews", collegeId || "all"], queryFn: () => get("/interviews", cf) });
+  const events = useQuery({ queryKey: ["dash-events", collegeId || "all"], queryFn: () => get("/proctoring/events", { ...(cf ?? {}), pageSize: 50 }), enabled: staff });
+  const recentUsers = useQuery({ queryKey: ["dash-users", collegeId || "all"], queryFn: () => get("/admin/users", { role: "student", ...(cf ?? {}), pageSize: 6 }), enabled: staff });
   const myExams = useQuery({ queryKey: ["my-exams"], queryFn: () => get("/examinations/available"), enabled: me?.role === "student" });
 
   const [broadcastOpen, setBroadcastOpen] = useState(sp.get("panel") === "notifications");
@@ -180,10 +184,16 @@ export default function Dashboard() {
               {greeting()}, {me?.name}
             </h1>
             <p className="mt-0.5 text-[13px] text-zinc-500">
-              {data.college?.name ?? "Platform-wide"} · Operational overview across examinations, interviews, and proctoring
+              {data.college?.name ?? "All Tutors & Colleges"} · Operational overview across examinations, interviews, and proctoring
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {sa && (
+              <select className="input !w-52 text-xs" value={collegeId} onChange={e => setCollegeId(e.target.value)}>
+                <option value="">All Tutors (Compare All)</option>
+                {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name} ({c.code})</option>)}
+              </select>
+            )}
             {isAdmin(me?.role) && (
               <button type="button" className="btn-ghost" onClick={() => setBroadcastOpen(true)}>
                 <Bell size={14} /> Broadcast
@@ -282,7 +292,7 @@ export default function Dashboard() {
             </div>
             <div className="flex items-center justify-between border-t border-zinc-100 pt-3 text-xs dark:border-zinc-800">
               <span className="text-zinc-500">Database Health</span>
-              <StatusBadge label={data.health?.db === "ok" ? "Operational" : "Degraded"} tone={data.health?.db === "ok" ? "success" : "danger"} />
+              <StatusBadge label={data.health?.db === "up" || data.health?.db === "ok" ? "Operational" : "Degraded"} tone={data.health?.db === "up" || data.health?.db === "ok" ? "success" : "danger"} />
             </div>
           </div>
         </div>
@@ -290,10 +300,10 @@ export default function Dashboard() {
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="card space-y-3">
             <div>
-              <h2 className="text-sm font-semibold">{data.perCollege?.length ? "Participation by Tutor" : "Examination Participation"}</h2>
-              <p className="text-xs text-zinc-500">{data.perCollege?.length ? "Enrolled users per tutor" : "Attempt volume per assessment"}</p>
+              <h2 className="text-sm font-semibold">{data.perCollege?.length ? "Tutor / College Comparison" : "Examination Participation"}</h2>
+              <p className="text-xs text-zinc-500">{data.perCollege?.length ? "Comparing users, exams & interviews across all tutors" : "Attempt volume per assessment"}</p>
             </div>
-            <div style={{ height: 210 }}>
+            <div style={{ height: 220 }}>
               {data.perCollege?.length ? (
                 <ResponsiveContainer>
                   <BarChart data={data.perCollege}>
@@ -302,6 +312,8 @@ export default function Dashboard() {
                     <YAxis allowDecimals={false} fontSize={11} tickLine={false} axisLine={false} />
                     <Tooltip contentStyle={{ borderRadius: 10, fontSize: 12 }} />
                     <Bar dataKey="students" fill="#4F46E5" radius={[4, 4, 0, 0]} name="Users" />
+                    <Bar dataKey="exams" fill="#0EA5E9" radius={[4, 4, 0, 0]} name="Exams" />
+                    <Bar dataKey="interviews" fill="#10B981" radius={[4, 4, 0, 0]} name="Interviews" />
                   </BarChart>
                 </ResponsiveContainer>
               ) : !analytics.participation.length ? (
@@ -346,6 +358,58 @@ export default function Dashboard() {
             </div>
           </div>
         </div>
+
+        {/* All Tutors / Colleges Side-by-Side Comparison (Super Admin) */}
+        {sa && data.perCollege?.length > 0 && (
+          <div className="card space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold">
+                  {collegeId ? "Filtered Tutor Overview" : `All Tutors / Colleges Comparison (${data.perCollege.length})`}
+                </h2>
+                <p className="text-xs text-zinc-500">Compare users, exams, interviews &amp; online classes across tutors. Click a row to filter.</p>
+              </div>
+              {collegeId && (
+                <button type="button" className="btn-ghost !py-1 !px-2.5 text-xs" onClick={() => setCollegeId("")}>
+                  Show All Tutors
+                </button>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="border-b border-zinc-200/80 text-left text-zinc-500 dark:border-zinc-800">
+                  <tr>
+                    <th className="py-2 pr-3 font-medium">Tutor / College</th>
+                    <th className="py-2 px-3 font-medium">Status</th>
+                    <th className="py-2 px-3 font-medium text-right">Users</th>
+                    <th className="py-2 px-3 font-medium text-right">Exams</th>
+                    <th className="py-2 px-3 font-medium text-right">Interviews</th>
+                    <th className="py-2 pl-3 font-medium text-right">Online Classes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                  {data.perCollege.map((c: any) => (
+                    <tr
+                      key={c._id}
+                      onClick={() => setCollegeId(prev => (prev === c._id ? "" : c._id))}
+                      className="cursor-pointer transition hover:bg-zinc-50 dark:hover:bg-zinc-900/60"
+                    >
+                      <td className="py-2.5 pr-3">
+                        <div className="font-semibold text-zinc-900 dark:text-white">{c.name}</div>
+                        <div className="text-[11px] text-zinc-400">{c.code}</div>
+                      </td>
+                      <td className="py-2.5 px-3"><StatusBadge label={c.active ? "Active" : "Inactive"} tone={c.active ? "success" : "danger"} /></td>
+                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums">{c.students ?? 0}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{c.exams ?? 0}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{c.interviews ?? 0}</td>
+                      <td className="py-2.5 pl-3 text-right tabular-nums">{c.onlineClasses ?? 0}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* Activity Section (3 focused panels) */}
         <div className="grid gap-5 lg:grid-cols-3">

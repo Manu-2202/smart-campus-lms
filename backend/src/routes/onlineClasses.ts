@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { ApiError, ah, audit, authenticate, ok, staff, validate } from "../lib/http.js";
 import { requireRole, resolveCollegeScope, tenantQuery, verifyResourceOwnership } from "../lib/authz.js";
-import { EmailLog, Notification, OnlineClass, User } from "../models.js";
+import { College, EmailLog, Notification, OnlineClass, User } from "../models.js";
 import { mailProvider, sendMail } from "../lib/mailer.js";
 import { emitCollege } from "../lib/sockets.js";
 
@@ -40,107 +40,139 @@ r.get("/", ah(async (req, res) => {
 }));
 
 r.post("/", requireRole(...staff), validate(classSchema), ah(async (req, res) => {
-  const collegeId = resolveCollegeScope(req, req.body.collegeId);
-  if (!collegeId) throw new ApiError(400, "COLLEGE_REQUIRED", "Select a tutor for this online class");
+  const sa = req.user!.role === "super_admin";
+  const scopedCollegeId = sa
+    ? (req.body.collegeId ? resolveCollegeScope(req, req.body.collegeId) : undefined)
+    : resolveCollegeScope(req, req.body.collegeId);
+  if (!sa && !scopedCollegeId) throw new ApiError(400, "COLLEGE_REQUIRED", "Select a tutor for this online class");
 
   const { title, description, meetUrl, scheduledAt, durationMin, assignedUsers, notifyUsers } = req.body;
 
-  // Verify every assigned user belongs to target tutor tenant
-  let targetUsers: any[] = [];
+  // Group assignments cleanly per collegeId so multi-tutor selection by Super Admin keeps strict tenant boundaries
+  let groups: { cid: string; users: any[]; specificIds: any[] }[] = [];
+
   if (assignedUsers.length) {
-    targetUsers = await User.find({
+    const uq: any = {
       _id: { $in: assignedUsers },
-      collegeId,
       role: "student",
       active: true,
       deletedAt: { $exists: false },
-    }).select("_id name email collegeId");
-    if (targetUsers.length !== assignedUsers.length) {
-      throw new ApiError(400, "BAD_USERS", "One or more selected users do not belong to the target tutor");
+    };
+    if (scopedCollegeId) uq.collegeId = scopedCollegeId;
+    const found = await User.find(uq).select("_id name email collegeId");
+    if (found.length !== assignedUsers.length) {
+      throw new ApiError(400, "BAD_USERS", "One or more selected users are invalid or do not belong to the target tutor");
     }
-  } else {
-    targetUsers = await User.find({
-      collegeId,
+    const byCol = new Map<string, any[]>();
+    for (const u of found) {
+      const k = String(u.collegeId ?? scopedCollegeId ?? "");
+      if (!k) continue;
+      byCol.set(k, [...(byCol.get(k) ?? []), u]);
+    }
+    groups = [...byCol.entries()].map(([cid, users]) => ({
+      cid,
+      users,
+      specificIds: users.map(x => x._id),
+    }));
+  } else if (scopedCollegeId) {
+    const users = await User.find({
+      collegeId: scopedCollegeId,
       role: "student",
       active: true,
       deletedAt: { $exists: false },
     }).select("_id name email collegeId");
+    groups = [{ cid: scopedCollegeId, users, specificIds: [] }];
+  } else {
+    const activeCols = await College.find({ active: true, deletedAt: { $exists: false } }).select("_id");
+    for (const col of activeCols) {
+      const cid = String(col._id);
+      const users = await User.find({ collegeId: cid, role: "student", active: true, deletedAt: { $exists: false } }).select("_id name email collegeId");
+      groups.push({ cid, users, specificIds: [] });
+    }
   }
 
-  const oc = await OnlineClass.create({
-    collegeId,
-    departmentId: req.user!.departmentId,
-    title: title.trim(),
-    description: description?.trim() || undefined,
-    meetUrl: meetUrl.trim(),
-    scheduledAt,
-    durationMin,
-    assignedUsers: assignedUsers.length ? targetUsers.map(u => u._id) : [],
-    status: "scheduled",
-    createdBy: req.user!.id,
-    notifySentCount: notifyUsers ? targetUsers.length : 0,
-  });
+  if (!groups.length) throw new ApiError(400, "NO_TUTOR", "No active tutor found for this online class");
 
+  let firstCreated: any = null;
+  let totalRecipients = 0;
   let emailSent = 0;
   let emailSkipped = 0;
   let emailFailed = 0;
+  const whenText = new Date(scheduledAt).toLocaleString();
 
-  if (notifyUsers && targetUsers.length) {
-    const whenText = new Date(scheduledAt).toLocaleString();
-    await Notification.insertMany(targetUsers.map(u => ({
-      collegeId,
-      user: u._id,
-      title: `Online Class: ${title.trim()}`,
-      body: `Scheduled at ${whenText} (${durationMin} min). Join link: ${meetUrl.trim()}`,
-      type: "online_class",
-    }))).catch(() => {});
+  for (const g of groups) {
+    const oc = await OnlineClass.create({
+      collegeId: g.cid,
+      departmentId: req.user!.departmentId,
+      title: title.trim(),
+      description: description?.trim() || undefined,
+      meetUrl: meetUrl.trim(),
+      scheduledAt,
+      durationMin,
+      assignedUsers: g.specificIds,
+      status: "scheduled",
+      createdBy: req.user!.id,
+      notifySentCount: notifyUsers ? g.users.length : 0,
+    });
+    if (!firstCreated) firstCreated = oc;
+    totalRecipients += g.users.length;
 
-    if (mailProvider() !== "none") {
-      const html = `<div style="font-family:sans-serif;line-height:1.5">
-        <h3>Online Class Invitation: ${esc(title.trim())}</h3>
-        <p>${description ? esc(description.trim()) + "<br/>" : ""}<b>Scheduled:</b> ${esc(whenText)} (${durationMin} min)</p>
-        <p><a href="${esc(meetUrl.trim())}" style="display:inline-block;padding:10px 18px;background:#4F46E5;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Join Google Meet Class</a></p>
-        <p style="font-size:12px;color:#64748b">Direct link: ${esc(meetUrl.trim())}</p>
-      </div>`;
-      for (const u of targetUsers) {
-        const log = await EmailLog.create({
-          collegeId,
-          user: u._id,
-          to: u.email,
-          subject: `Online Class: ${title.trim()}`,
-          status: "queued",
-        });
-        try {
-          const outcome = await sendMail(u.email, `Online Class: ${title.trim()}`, html);
-          log.status = outcome;
-          if (outcome === "sent") { (log as any).sentAt = new Date(); emailSent += 1; }
-          else emailSkipped += 1;
-          await log.save();
-        } catch (err: any) {
-          log.status = "failed";
-          log.error = err?.message || "Mail delivery failed";
-          await log.save();
-          emailFailed += 1;
+    if (notifyUsers && g.users.length) {
+      await Notification.insertMany(g.users.map(u => ({
+        collegeId: g.cid,
+        user: u._id,
+        title: `Online Class: ${title.trim()}`,
+        body: `Scheduled at ${whenText} (${durationMin} min). Join link: ${meetUrl.trim()}`,
+        type: "online_class",
+      }))).catch(() => {});
+
+      if (mailProvider() !== "none") {
+        const html = `<div style="font-family:sans-serif;line-height:1.5">
+          <h3>Online Class Invitation: ${esc(title.trim())}</h3>
+          <p>${description ? esc(description.trim()) + "<br/>" : ""}<b>Scheduled:</b> ${esc(whenText)} (${durationMin} min)</p>
+          <p><a href="${esc(meetUrl.trim())}" style="display:inline-block;padding:10px 18px;background:#4F46E5;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Join Google Meet Class</a></p>
+          <p style="font-size:12px;color:#64748b">Direct link: ${esc(meetUrl.trim())}</p>
+        </div>`;
+        for (const u of g.users) {
+          const log = await EmailLog.create({
+            collegeId: g.cid,
+            user: u._id,
+            to: u.email,
+            subject: `Online Class: ${title.trim()}`,
+            status: "queued",
+          });
+          try {
+            const outcome = await sendMail(u.email, `Online Class: ${title.trim()}`, html);
+            log.status = outcome;
+            if (outcome === "sent") { (log as any).sentAt = new Date(); emailSent += 1; }
+            else emailSkipped += 1;
+            await log.save();
+          } catch (err: any) {
+            log.status = "failed";
+            log.error = err?.message || "Mail delivery failed";
+            await log.save();
+            emailFailed += 1;
+          }
         }
+      } else {
+        emailSkipped += g.users.length;
       }
-    } else {
-      emailSkipped = targetUsers.length;
+      emitCollege(String(g.cid), "online_class:created", { id: String(oc._id), title: oc.title });
     }
-    emitCollege(String(collegeId), "online_class:created", { id: String(oc._id), title: oc.title });
   }
 
-  await audit(req, "online_class.create", "OnlineClass", String(oc._id), {
-    title: oc.title,
-    recipients: targetUsers.length,
+  await audit(req, "online_class.create", "OnlineClass", String(firstCreated._id), {
+    title: firstCreated.title,
+    recipients: totalRecipients,
     scopedToSelected: assignedUsers.length > 0,
   });
 
-  const populated = await OnlineClass.findById(oc._id)
+  const populated = await OnlineClass.findById(firstCreated._id)
     .populate("collegeId", "name code")
     .populate("createdBy", "name email")
     .populate("assignedUsers", "name email rollNo");
 
-  ok(res, { item: populated, recipients: targetUsers.length, emailSent, emailSkipped, emailFailed });
+  ok(res, { item: populated, recipients: totalRecipients, emailSent, emailSkipped, emailFailed });
 }));
 
 r.patch("/:id", requireRole(...staff), validate(classSchema.partial()), ah(async (req, res) => {

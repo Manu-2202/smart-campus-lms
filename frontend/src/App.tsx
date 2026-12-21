@@ -18,6 +18,7 @@ import Placements from "./pages/Placements";
 import LiveCams from "./pages/LiveCams";
 import Logs from "./pages/Logs";
 import Manage from "./pages/Manage";
+import OnlineClasses from "./pages/OnlineClasses";
 import Profile from "./pages/Profile";
 
 function Shell() {
@@ -126,6 +127,7 @@ export default function App() {
         <Route index element={<Dashboard />} />
         <Route path="colleges" element={<Guard ok={isSuperAdmin(me?.role)}><Colleges /></Guard>} />
         <Route path="assignments" element={<Assignments />} />
+        <Route path="online-classes" element={<OnlineClasses />} />
         <Route path="interviews" element={<VirtualInterviews />} />
         <Route path="videos" element={<Videos />} />
         <Route path="exams" element={<Navigate to={isStaff(me?.role) ? "/manage" : "/"} replace />} />

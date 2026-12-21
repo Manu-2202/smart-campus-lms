@@ -2,7 +2,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   BarChart3, Bell, BookOpen, Briefcase, Building2,
   ClipboardCheck, ClipboardList, GraduationCap,
-  LayoutDashboard, PanelLeftClose, PanelLeftOpen, PlusCircle,
+  LayoutDashboard, MonitorPlay, PanelLeftClose, PanelLeftOpen, PlusCircle,
   Radio, Settings, Video, X,
 } from "lucide-react";
 import { isDeptLeader, isStaff, isSuperAdmin, useAuth } from "../lib/auth";
@@ -65,6 +65,7 @@ export function Sidebar({
         {
           section: "USERS & JOBS",
           items: [
+            { to: "/online-classes", label: "Online Classes", icon: MonitorPlay },
             { to: "/assignments", label: "Assignments", icon: ClipboardCheck },
             { to: "/videos", label: "Classes & PDFs", icon: BookOpen },
             { to: "/placements", label: "Job Applications", icon: Briefcase },
@@ -90,6 +91,7 @@ export function Sidebar({
         {
           section: "USERS & JOBS",
           items: [
+            { to: "/online-classes", label: "Online Classes", icon: MonitorPlay },
             { to: "/interviews", label: "Virtual Interviews", icon: Video },
             { to: "/assignments", label: "Assignments", icon: ClipboardCheck },
             { to: "/videos", label: "Classes & PDFs", icon: BookOpen },

@@ -20,6 +20,7 @@ function getBreadcrumbs(pathname: string, search: string): string[] {
   if (pathname === "/interviews") return ["Interviews & Live", "Virtual Interviews"];
   if (pathname === "/cams" || pathname === "/monitor") return ["Interviews & Live", "Live Interview & Performance"];
   if (pathname === "/results") return ["Examinations", "Results & Analytics"];
+  if (pathname === "/online-classes") return ["Users & Jobs", "Online Classes"];
   if (pathname === "/assignments") return ["Users & Jobs", "Assignments"];
   if (pathname === "/videos") return ["Users & Jobs", "Classes & PDFs"];
   if (pathname === "/placements") return ["Users & Jobs", "Job Applications"];
@@ -103,6 +104,7 @@ export function Header({
           { label: "Results", group: "Examinations", to: "/results?view=scores" },
           { label: "Virtual Interviews", group: "Interviews & Live", to: "/interviews" },
           { label: "Live Interview & Performance", group: "Interviews & Live", to: "/cams" },
+          { label: "Online Classes", group: "Users & Jobs", to: "/online-classes" },
           { label: "Assignments", group: "Users & Jobs", to: "/assignments" },
           { label: "Classes & PDFs", group: "Users & Jobs", to: "/videos" },
           { label: "Job Applications", group: "Users & Jobs", to: "/placements" },
@@ -112,6 +114,7 @@ export function Header({
       : [
           { label: "Dashboard", group: "Overview", to: "/" },
           { label: "Virtual Interviews", group: "Users & Jobs", to: "/interviews" },
+          { label: "Online Classes", group: "Users & Jobs", to: "/online-classes" },
           { label: "Assignments", group: "Users & Jobs", to: "/assignments" },
           { label: "Classes & PDFs", group: "Users & Jobs", to: "/videos" },
           { label: "Job Applications", group: "Users & Jobs", to: "/placements" },

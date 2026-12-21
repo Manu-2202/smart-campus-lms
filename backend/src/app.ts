@@ -18,6 +18,7 @@ import results from "./routes/results.js";
 import videos from "./routes/videos.js";
 import placements from "./routes/placements.js";
 import interviews from "./routes/interviews.js";
+import onlineClasses from "./routes/onlineClasses.js";
 
 const origins = [
   ...env.CLIENT_ORIGIN.split(",").map(s => s.trim().replace(/\/$/, "")).filter(Boolean),
@@ -44,6 +45,7 @@ app.use("/api/results", results);
 app.use("/api/videos", videos);
 app.use("/api/placements", placements);
 app.use("/api/interviews", interviews);
+app.use("/api/online-classes", onlineClasses);
 app.use("/api", (_req, res) => res.status(404).json({ error: { code: "NOT_FOUND", message: "Route not found" } }));
 
 // In production (e.g. Render free single-service deploy), serve built frontend SPA from frontend/dist

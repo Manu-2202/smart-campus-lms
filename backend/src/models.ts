@@ -599,6 +599,22 @@ export const Announcement = model("Announcement", new Schema({
   recipients: Number,
 }, T));
 
+const onlineClassSchema = new Schema({
+  collegeId: { ...ref("College"), required: true, index: true },
+  departmentId: { ...ref("Department"), index: true },
+  title: { type: String, required: true },
+  description: String,
+  meetUrl: { type: String, required: true },
+  scheduledAt: { type: Date, required: true, index: true },
+  durationMin: { type: Number, default: 60 },
+  assignedUsers: [ref("User")],
+  status: { type: String, enum: ["scheduled", "live", "completed", "cancelled"], default: "scheduled" },
+  createdBy: ref("User"),
+  notifySentCount: { type: Number, default: 0 },
+}, T);
+onlineClassSchema.index({ collegeId: 1, scheduledAt: -1 });
+export const OnlineClass = model("OnlineClass", onlineClassSchema);
+
 export const QRRegistration = model("QRRegistration", new Schema({
   collegeId: { ...ref("College"), required: true, index: true },
   token: { type: String, unique: true },

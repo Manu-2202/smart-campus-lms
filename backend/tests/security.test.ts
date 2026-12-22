@@ -376,4 +376,42 @@ test("Virtual Interview: Schedule, Join, Identity Verification, Evaluation, Mobi
   assert.equal(iv2Row.status, "terminated");
   assert.equal(iv2Row.mobileDetected, true);
   assert.equal(iv2Row.terminationReason, "Terminated – Mobile Phone Detected");
+
+  // Google Meet status & unconfigured guard (must never return secrets or fake Meet URLs)
+  assert.equal((await stu1.req("GET", "/api/interviews/google/status")).status, 403);
+  const gStat = await admA.req("GET", "/api/interviews/google/status");
+  assert.equal(gStat.status, 200);
+  assert.equal(gStat.json.data.clientSecret, undefined);
+  assert.equal(gStat.json.data.refreshToken, undefined);
+
+  if (!gStat.json.data.configured) {
+    const gFail = await admA.req("POST", "/api/interviews", {
+      title: "Google Meet Test",
+      candidateName: "External Candidate",
+      candidateEmail: "ext@example.com",
+      scheduledAt: schedStart,
+      endTime: schedEnd,
+      createGoogleMeet: true,
+    });
+    assert.equal(gFail.status, 503);
+    assert.equal(gFail.json.error.code, "GOOGLE_NOT_CONFIGURED");
+  }
+
+  // Interview cancellation and cross-college email-share tenant isolation
+  const iv3Res = await admA.req("POST", "/api/interviews", {
+    title: "Cancel & Tenant Check Round",
+    candidateName: "Jane Candidate",
+    candidateEmail: "jane@example.com",
+    scheduledAt: schedStart,
+    endTime: schedEnd,
+  });
+  assert.equal(iv3Res.status, 200);
+  assert.equal(iv3Res.json.data.googleEventId, undefined);
+  const iv3Id = iv3Res.json.data._id;
+
+  assert.equal((await admB.req("PATCH", `/api/interviews/${iv3Id}/cancel`, {})).status, 403);
+  assert.equal((await admB.req("POST", `/api/interviews/${iv3Id}/share-email`, {})).status, 403);
+  const canRes = await admA.req("PATCH", `/api/interviews/${iv3Id}/cancel`, {});
+  assert.equal(canRes.status, 200);
+  assert.equal(canRes.json.data.status, "cancelled");
 });

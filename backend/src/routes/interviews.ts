@@ -1,12 +1,46 @@
 import { Router } from "express";
 import crypto from "node:crypto";
+import jwt from "jsonwebtoken";
 import { z } from "zod";
+import { env } from "../env.js";
 import { ApiError, ah, audit, authenticate, ok, staff, validate } from "../lib/http.js";
 import { requireRole, resolveCollegeScope, tenantQuery, verifyResourceOwnership } from "../lib/authz.js";
-import { Interview, Notification, ProctorEvent, User } from "../models.js";
+import { sendMail } from "../lib/mailer.js";
+import { College, EmailLog, Interview, Notification, ProctorEvent, User } from "../models.js";
 import { emitInterview, emitMonitor, emitUser } from "../lib/sockets.js";
+import {
+  buildGoogleOAuthUrl,
+  cancelGoogleCalendarEvent,
+  createGoogleMeetEvent,
+  exchangeGoogleOAuthCode,
+  getGoogleMeetConfigStatus,
+} from "../services/googleMeet.js";
 
 const r = Router();
+const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+
+function clientBaseUrl() {
+  return (env.CLIENT_ORIGIN.split(",")[0] || "http://localhost:5173").trim().replace(/\/+$/, "");
+}
+
+// Public OAuth2 callback verified via HMAC-signed state token (JWT_SECRET)
+r.get("/google/callback", async (req, res) => {
+  const base = clientBaseUrl();
+  try {
+    const code = String(req.query.code || "");
+    const state = String(req.query.state || "");
+    const err = req.query.error ? String(req.query.error) : "";
+    if (err) return res.redirect(`${base}/interviews?google=error&reason=${encodeURIComponent(err)}`);
+    if (!code || !state) return res.redirect(`${base}/interviews?google=error&reason=missing_params`);
+    const p = jwt.verify(state, env.JWT_SECRET) as { sub: string; purpose?: string };
+    if (p.purpose !== "google_oauth" || !p.sub) return res.redirect(`${base}/interviews?google=error&reason=invalid_state`);
+    await exchangeGoogleOAuthCode(code, p.sub);
+    return res.redirect(`${base}/interviews?google=connected`);
+  } catch (e: any) {
+    return res.redirect(`${base}/interviews?google=error&reason=${encodeURIComponent(e?.message || "oauth_failed")}`);
+  }
+});
+
 r.use(authenticate);
 
 const PHONE_TERMINATION_REASON = "Terminated – Mobile Phone Detected";
@@ -58,27 +92,44 @@ const baseCreateSchema = z.object({
   departmentId: z.string().optional(),
   title: z.string().min(2),
   description: z.string().optional(),
-  candidateId: z.string().min(1),
+  candidateId: z.string().optional(),
+  candidateName: z.string().optional(),
+  candidateEmail: z.string().email().optional(),
   interviewerId: z.string().optional(),
   scheduledAt: z.coerce.date(),
   endTime: z.coerce.date(),
-  durationMin: z.number().int().min(5).max(240).default(30),
+  durationMin: z.number().int().min(5).max(480).optional(),
+  createGoogleMeet: z.boolean().optional(),
+  idempotencyKey: z.string().max(128).optional(),
 });
 
-const createSchema = baseCreateSchema.refine(v => v.endTime > v.scheduledAt, { message: "endTime must be after scheduledAt" });
+const createSchema = baseCreateSchema
+  .refine(v => v.endTime > v.scheduledAt, { message: "endTime must be after scheduledAt" })
+  .refine(v => !!(v.candidateId || (v.candidateName?.trim() && v.candidateEmail?.trim())), {
+    message: "Provide candidateId or both candidateName and candidateEmail",
+  });
 
 function canAccessInterview(user: any, iv: any) {
   if (!iv || iv.deletedAt) throw new ApiError(404, "NOT_FOUND", "Interview not found");
   if (user.role === "super_admin") return;
   const colId = String(iv.collegeId?._id ?? iv.collegeId);
   if (colId !== String(user.collegeId)) throw new ApiError(403, "TENANT_FORBIDDEN", "Cross-college access denied");
-  const candId = String(iv.candidate?._id ?? iv.candidate);
+  const candId = iv.candidate ? String(iv.candidate?._id ?? iv.candidate) : null;
   const intId = String(iv.interviewer?._id ?? iv.interviewer);
   if (user.role === "student" && candId !== String(user.id)) throw new ApiError(403, "FORBIDDEN", "Not assigned to this interview");
   if (["hod", "faculty"].includes(user.role) && intId !== String(user.id) && iv.departmentId && String(iv.departmentId) !== String(user.departmentId)) {
     throw new ApiError(403, "DEPT_FORBIDDEN", "Cross-department access denied");
   }
 }
+
+r.get("/google/status", requireRole(...staff), ah(async (_req, res) => {
+  ok(res, await getGoogleMeetConfigStatus());
+}));
+
+r.get("/google/auth-url", requireRole("super_admin"), ah(async (req, res) => {
+  const state = jwt.sign({ sub: req.user!.id, purpose: "google_oauth" }, env.JWT_SECRET, { expiresIn: "10m" });
+  ok(res, { url: buildGoogleOAuthUrl(state) });
+}));
 
 r.get("/", ah(async (req, res) => {
   const u = req.user!;
@@ -87,7 +138,7 @@ r.get("/", ah(async (req, res) => {
   if (req.query.status) q.status = String(req.query.status);
   const items = await Interview.find(q)
     .sort({ scheduledAt: -1 })
-    .limit(100)
+    .limit(200)
     .populate("candidate", "name email rollNo")
     .populate("interviewer", "name email role")
     .populate("collegeId", "name code");
@@ -95,43 +146,193 @@ r.get("/", ah(async (req, res) => {
 }));
 
 r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) => {
-  const collegeId = resolveCollegeScope(req, req.body.collegeId);
-  if (!collegeId) throw new ApiError(400, "COLLEGE_REQUIRED", "collegeId is required");
-  const { title, description, candidateId, scheduledAt, endTime, durationMin } = req.body;
+  let collegeId = resolveCollegeScope(req, req.body.collegeId);
+  const { title, description, candidateId, scheduledAt, endTime, createGoogleMeet, idempotencyKey } = req.body;
+  const durationMin = req.body.durationMin || Math.max(5, Math.round((endTime.getTime() - scheduledAt.getTime()) / 60000));
   const interviewerId = req.body.interviewerId || req.user!.id;
 
-  const [cand, intUser] = await Promise.all([
-    User.findOne({ _id: candidateId, collegeId, role: "student", deletedAt: { $exists: false } }),
-    User.findOne({ _id: interviewerId, deletedAt: { $exists: false } }),
-  ]);
-  if (!cand) throw new ApiError(400, "BAD_CANDIDATE", "Candidate not found in this college");
+  let cand: any = null;
+  if (candidateId) {
+    cand = await User.findOne({ _id: candidateId, ...(collegeId ? { collegeId } : {}), role: "student", deletedAt: { $exists: false } });
+    if (!cand) throw new ApiError(400, "BAD_CANDIDATE", "Candidate not found in this college");
+    if (!collegeId) collegeId = String(cand.collegeId);
+  } else if (req.body.candidateEmail) {
+    cand = await User.findOne({
+      email: req.body.candidateEmail.trim().toLowerCase(),
+      ...(collegeId ? { collegeId } : {}),
+      role: "student",
+      deletedAt: { $exists: false },
+    });
+    if (!collegeId && cand?.collegeId) collegeId = String(cand.collegeId);
+  }
+
+  if (!collegeId && req.user!.role === "super_admin") {
+    const firstCol = await College.findOne({ active: true }).sort({ createdAt: 1 }).select("_id");
+    collegeId = firstCol ? String(firstCol._id) : undefined;
+  }
+  if (!collegeId) throw new ApiError(400, "COLLEGE_REQUIRED", "collegeId is required");
+
+  // Idempotency guard prevents duplicate Google Calendar events / interview records on rapid clicks
+  if (idempotencyKey) {
+    const existingDup = await Interview.findOne({ collegeId, idempotencyKey, deletedAt: { $exists: false } })
+      .populate("candidate", "name email rollNo")
+      .populate("interviewer", "name email role")
+      .populate("collegeId", "name code");
+    if (existingDup) return ok(res, existingDup);
+  }
+
+  const intUser = await User.findOne({ _id: interviewerId, deletedAt: { $exists: false } });
   if (!intUser || (intUser.role !== "super_admin" && String(intUser.collegeId) !== String(collegeId))) {
     throw new ApiError(400, "BAD_INTERVIEWER", "Interviewer not found in this college");
   }
 
+  const candidateName = (req.body.candidateName || cand?.name || "").trim();
+  const candidateEmail = (req.body.candidateEmail || cand?.email || "").trim().toLowerCase();
+  if (!candidateName || !candidateEmail) {
+    throw new ApiError(400, "CANDIDATE_REQUIRED", "Candidate name and valid email address are required");
+  }
+
+  let googleEventId: string | undefined;
+  let googleMeetUrl: string | undefined;
+  if (createGoogleMeet) {
+    const meet = await createGoogleMeetEvent({
+      title: title.trim(),
+      description: description?.trim(),
+      candidateName,
+      candidateEmail,
+      startTime: scheduledAt,
+      endTime,
+      requestId: idempotencyKey || crypto.randomUUID(),
+    });
+    googleEventId = meet.googleEventId;
+    googleMeetUrl = meet.googleMeetUrl;
+  }
+
   const iv = await Interview.create({
     collegeId,
-    departmentId: req.body.departmentId || cand.departmentId,
+    departmentId: req.body.departmentId || cand?.departmentId,
     title: title.trim(),
-    description,
-    candidate: cand._id,
+    description: description?.trim() || undefined,
+    candidate: cand?._id,
+    candidateName,
+    candidateEmail,
     interviewer: intUser._id,
     scheduledAt,
     endTime,
     durationMin,
     roomCode: crypto.randomUUID().slice(0, 8).toUpperCase(),
+    ...(googleEventId ? { googleEventId } : {}),
+    ...(googleMeetUrl ? { googleMeetUrl } : {}),
+    ...(idempotencyKey ? { idempotencyKey } : {}),
     createdBy: req.user!.id,
   });
-  await Notification.create({
-    collegeId,
-    user: cand._id,
-    title: "Virtual Interview Scheduled",
-    body: `You are scheduled for "${iv.title}".`,
-    type: "interview",
-  }).catch(() => {});
-  await audit(req, "interview.create", "Interview", String(iv._id), { candidateId, interviewerId });
-  const populated = await Interview.findById(iv._id).populate("candidate", "name email rollNo").populate("interviewer", "name email role").populate("collegeId", "name code");
+
+  if (cand?._id) {
+    await Notification.create({
+      collegeId,
+      user: cand._id,
+      title: "Interview Scheduled",
+      body: googleMeetUrl
+        ? `Your Google Meet interview "${iv.title}" is scheduled. Join link: ${googleMeetUrl}`
+        : `You are scheduled for "${iv.title}".`,
+      type: "interview",
+    }).catch(() => {});
+  }
+
+  await audit(req, createGoogleMeet ? "interview.create_google_meet" : "interview.create", "Interview", String(iv._id), {
+    candidateId: cand ? String(cand._id) : undefined,
+    candidateEmail,
+    interviewerId,
+    hasGoogleMeet: !!googleMeetUrl,
+  });
+
+  const populated = await Interview.findById(iv._id)
+    .populate("candidate", "name email rollNo")
+    .populate("interviewer", "name email role")
+    .populate("collegeId", "name code");
   ok(res, populated);
+}));
+
+r.post("/:id/share-email", requireRole(...staff), ah(async (req, res) => {
+  const iv = await Interview.findById(req.params.id)
+    .populate("candidate", "name email rollNo")
+    .populate("collegeId", "name code");
+  canAccessInterview(req.user!, iv);
+  if (!iv!.googleMeetUrl) {
+    throw new ApiError(400, "NO_MEET_LINK", "This interview does not have a Google Meet link.");
+  }
+  const to = (iv!.candidateEmail || (iv!.candidate as any)?.email || "").trim().toLowerCase();
+  if (!to) throw new ApiError(400, "NO_CANDIDATE_EMAIL", "Candidate email address is missing.");
+
+  const candidateName = iv!.candidateName || (iv!.candidate as any)?.name || "Candidate";
+  const orgName = (iv!.collegeId as any)?.name || "Smart Campus";
+  const dateStr = new Date(iv!.scheduledAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  const startStr = new Date(iv!.scheduledAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+  const endStr = new Date(iv!.endTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+
+  const subject = `Interview Invitation: ${iv!.title}`;
+  const html = `
+    <div style="font-family:Inter,system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e4e4e7;border-radius:12px;color:#18181b">
+      <div style="font-size:12px;font-weight:600;color:#4f46e5;text-transform:uppercase;letter-spacing:.05em">${esc(orgName)}</div>
+      <h2 style="margin:8px 0 4px;font-size:20px">${esc(iv!.title)}</h2>
+      <p style="margin:0 0 16px;color:#52525b;font-size:14px">Hello ${esc(candidateName)}, you are invited to attend an online interview session.</p>
+      <div style="background:#f4f4f5;border-radius:10px;padding:14px;margin-bottom:18px;font-size:13px;line-height:1.6">
+        <div><strong>Date:</strong> ${esc(dateStr)}</div>
+        <div><strong>Time:</strong> ${esc(startStr)} – ${esc(endStr)}</div>
+        ${iv!.description ? `<div><strong>Notes:</strong> ${esc(iv!.description)}</div>` : ""}
+      </div>
+      <a href="${esc(iv!.googleMeetUrl)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:8px">Join Google Meet</a>
+      <p style="margin:14px 0 0;font-size:12px;color:#71717a;word-break:break-all">Joining link: <a href="${esc(iv!.googleMeetUrl)}" style="color:#4f46e5">${esc(iv!.googleMeetUrl)}</a></p>
+    </div>
+  `;
+
+  let status: "sent" | "skipped" | "failed" = "failed";
+  let errorMsg: string | undefined;
+  try {
+    status = await sendMail(to, subject, html);
+  } catch (e: any) {
+    errorMsg = e?.message || "Email send failed";
+  }
+
+  await EmailLog.create({
+    collegeId: iv!.collegeId?._id ?? iv!.collegeId,
+    sentBy: req.user!.id,
+    recipients: [to],
+    subject,
+    status,
+    error: errorMsg,
+  }).catch(() => {});
+
+  if (iv!.candidate) {
+    await Notification.create({
+      collegeId: iv!.collegeId?._id ?? iv!.collegeId,
+      user: (iv!.candidate as any)._id ?? iv!.candidate,
+      title: `Interview Invitation: ${iv!.title}`,
+      body: `Google Meet link (${dateStr}, ${startStr}): ${iv!.googleMeetUrl}`,
+      type: "interview",
+    }).catch(() => {});
+  }
+
+  if (status === "failed") throw new ApiError(502, "EMAIL_FAILED", errorMsg || "Failed to send email invitation");
+  await audit(req, "interview.share_email", "Interview", String(iv!._id), { to, status });
+  ok(res, { status, recipient: to, googleMeetUrl: iv!.googleMeetUrl });
+}));
+
+r.patch("/:id/cancel", requireRole(...staff), ah(async (req, res) => {
+  const existing = await Interview.findOne({ _id: req.params.id, deletedAt: { $exists: false } }).select("+googleEventId");
+  verifyResourceOwnership(req.user!, existing);
+  if (existing!.status === "completed") throw new ApiError(409, "COMPLETED", "Cannot cancel a completed interview");
+  await cancelGoogleCalendarEvent((existing as any).googleEventId);
+  const updated = await Interview.findByIdAndUpdate(
+    req.params.id,
+    { status: "cancelled", endedAt: new Date(), cameraStatus: "ended", micStatus: "ended" },
+    { new: true }
+  )
+    .populate("candidate", "name email rollNo")
+    .populate("interviewer", "name email role")
+    .populate("collegeId", "name code");
+  await audit(req, "interview.cancel", "Interview", req.params.id);
+  ok(res, updated);
 }));
 
 r.patch("/:id", requireRole(...staff), validate(baseCreateSchema.partial()), ah(async (req, res) => {
@@ -150,8 +351,9 @@ r.patch("/:id", requireRole(...staff), validate(baseCreateSchema.partial()), ah(
 }));
 
 r.delete("/:id", requireRole(...staff), ah(async (req, res) => {
-  const existing = await Interview.findOne({ _id: req.params.id, deletedAt: { $exists: false } });
+  const existing = await Interview.findOne({ _id: req.params.id, deletedAt: { $exists: false } }).select("+googleEventId");
   verifyResourceOwnership(req.user!, existing);
+  await cancelGoogleCalendarEvent((existing as any).googleEventId);
   await Interview.findByIdAndUpdate(req.params.id, { deletedAt: new Date() });
   await audit(req, "interview.delete", "Interview", req.params.id);
   ok(res, { ok: true });
@@ -163,7 +365,7 @@ r.get("/:id", ah(async (req, res) => {
     .populate("interviewer", "name email role")
     .populate("collegeId", "name code");
   canAccessInterview(req.user!, iv);
-  const isCandidate = String((iv!.candidate as any)._id) === String(req.user!.id);
+  const isCandidate = !!(iv!.candidate && String((iv!.candidate as any)._id) === String(req.user!.id));
   const events = isCandidate ? [] : await ProctorEvent.find({ interview: iv!._id }).sort({ createdAt: -1 }).limit(50);
   ok(res, {
     interview: iv,
@@ -188,7 +390,7 @@ r.post("/:id/join", validate(z.object({ consent: z.boolean().optional() })), ah(
   }
 
   const now = new Date();
-  const isCandidate = String((iv!.candidate as any)._id) === String(req.user!.id);
+  const isCandidate = !!(iv!.candidate && String((iv!.candidate as any)._id) === String(req.user!.id));
   if (isCandidate && !req.body.consent) {
     throw new ApiError(400, "CONSENT_REQUIRED", "Camera, microphone & monitoring confirmation is required before joining");
   }

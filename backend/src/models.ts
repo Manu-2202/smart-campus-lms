@@ -483,12 +483,17 @@ const ivSchema = new Schema({
   title: { type: String, required: true },
   description: String,
   interviewer: { ...ref("User"), required: true, index: true },
-  candidate: { ...ref("User"), required: true, index: true },
+  candidate: { ...ref("User"), index: true },
+  candidateName: String,
+  candidateEmail: String,
   scheduledAt: { type: Date, required: true },
   endTime: { type: Date, required: true },
   durationMin: { type: Number, default: 30 },
-  roomCode: { type: String, unique: true },
-  status: { type: String, enum: ["scheduled", "in_progress", "completed", "terminated"], default: "scheduled", index: true },
+  roomCode: { type: String, unique: true, sparse: true },
+  googleEventId: { type: String, select: false },
+  googleMeetUrl: String,
+  idempotencyKey: String,
+  status: { type: String, enum: ["scheduled", "in_progress", "completed", "terminated", "cancelled"], default: "scheduled", index: true },
   startedAt: Date,
   endedAt: Date,
   consentAt: Date,
@@ -506,7 +511,15 @@ const ivSchema = new Schema({
   deletedAt: Date,
 }, T);
 ivSchema.index({ collegeId: 1, candidate: 1, scheduledAt: 1 });
+ivSchema.index({ collegeId: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } });
 export const Interview = model("Interview", ivSchema);
+
+export const IntegrationConfig = model("IntegrationConfig", new Schema({
+  key: { type: String, unique: true, required: true },
+  refreshToken: String,
+  accountEmail: String,
+  updatedBy: ref("User"),
+}, T));
 
 export const Appeal = model("Appeal", new Schema({
   collegeId: { ...ref("College"), required: true, index: true },

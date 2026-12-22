@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Bell, Lock, Moon, Palette, Shield, Sun, User } from "lucide-react";
 import { get, send } from "../lib/api";
 import { isAdmin, useAuth } from "../lib/auth";
@@ -7,11 +8,22 @@ import { FormInput, Page, PasswordInput, StatusBadge, ToggleSwitch, useToast } f
 
 export default function Profile() {
   const { me } = useAuth();
+  const [sp, setSp] = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
   const admin = isAdmin(me?.role);
 
-  const [tab, setTab] = useState<"personal" | "security" | "notifications" | "appearance" | "permissions">("personal");
+  const validTabs = ["personal", "security", "notifications", "appearance", "permissions"] as const;
+  type TabId = typeof validTabs[number];
+  const urlTab = sp.get("tab") as TabId | null;
+  const [tab, setTabState] = useState<TabId>(urlTab && validTabs.includes(urlTab) ? urlTab : "personal");
+  useEffect(() => {
+    if (urlTab && validTabs.includes(urlTab)) setTabState(urlTab);
+  }, [urlTab]);
+  const setTab = (next: TabId) => {
+    setTabState(next);
+    setSp({ tab: next }, { replace: true });
+  };
   const [f, setF] = useState({ name: me?.name ?? "", phone: me?.phone ?? "", guardianPhone: "", address: "" });
   const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
   const [dark, setDark] = useState(() => localStorage.getItem("theme") === "dark");

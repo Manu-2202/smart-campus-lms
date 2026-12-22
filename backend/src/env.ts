@@ -28,6 +28,11 @@ const schema = z.object({
   SEED_ADMIN_PASSWORD: z.string().optional(),
   SEED_DEMO: z.string().optional(),
   ENFORCE_SEB: z.string().optional(),
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  GOOGLE_REFRESH_TOKEN: z.string().optional(),
+  GOOGLE_REDIRECT_URI: z.string().optional(),
+  GOOGLE_CALENDAR_ID: z.string().default("primary"),
 });
 export const env = schema.parse(process.env);
 export const isProd = env.NODE_ENV === "production";

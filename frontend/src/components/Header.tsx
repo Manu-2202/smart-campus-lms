@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Bell, ChevronRight, GraduationCap, HelpCircle, LogOut,
-  Menu, Moon, Search, Settings, Sun, X,
+  Bell, ChevronDown, ChevronRight, GraduationCap, LogOut,
+  Menu, Moon, Search, Settings, Sun, User, X,
 } from "lucide-react";
-import { get } from "../lib/api";
+import { get, send } from "../lib/api";
 import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
 
 function getBreadcrumbs(pathname: string, search: string): string[] {
@@ -13,7 +13,6 @@ function getBreadcrumbs(pathname: string, search: string): string[] {
   const tab = sp.get("tab");
   if (pathname === "/") return ["Overview", "Dashboard"];
   if (pathname === "/manage") {
-    if (tab === "create") return ["Examinations", "Create Examination & Add Users"];
     if (tab === "users") return ["Users", "Users & Tutors"];
     return ["Examinations", "Create Examination & Add Users"];
   }
@@ -26,7 +25,7 @@ function getBreadcrumbs(pathname: string, search: string): string[] {
   if (pathname === "/placements") return ["Users & Jobs", "Job Applications"];
   if (pathname === "/colleges") return ["Overview", "Tutors"];
   if (pathname === "/logs") return ["System", "Worker & Tutor Logs"];
-  if (pathname === "/profile") return ["System", "Settings"];
+  if (pathname === "/profile") return tab === "security" ? ["Account", "Account Settings"] : ["Account", "My Profile"];
   return ["Workspace"];
 }
 
@@ -40,6 +39,7 @@ export function Header({
   onOpenMobile: () => void;
 }) {
   const { me, logout } = useAuth();
+  const qc = useQueryClient();
   const nav = useNavigate();
   const loc = useLocation();
   const staff = isStaff(me?.role);
@@ -49,19 +49,19 @@ export function Header({
   const [cmdQuery, setCmdQuery] = useState("");
   const [cmdIdx, setCmdIdx] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
 
   const notifRef = useRef<HTMLDivElement>(null);
-  const helpRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const notes = useQuery({
-    queryKey: ["header-notes", staff],
-    queryFn: () => get(staff ? "/admin/notifications" : "/admin/dashboard"),
+    queryKey: ["header-notes", me?._id],
+    queryFn: () => get("/admin/notifications"),
     enabled: !!me,
+    refetchInterval: 30_000,
   });
+
   const exams = useQuery({ queryKey: ["cmd-exams"], queryFn: () => get("/examinations", { pageSize: 100 }), enabled: !!me && staff && cmdOpen });
   const interviews = useQuery({ queryKey: ["cmd-ivs"], queryFn: () => get("/interviews"), enabled: !!me && cmdOpen });
   const classes = useQuery({ queryKey: ["cmd-classes"], queryFn: () => get("/videos"), enabled: !!me && cmdOpen });
@@ -70,7 +70,8 @@ export function Header({
   const users = useQuery({ queryKey: ["cmd-users"], queryFn: () => get("/admin/users", { pageSize: 100 }), enabled: !!me && staff && cmdOpen });
   const colleges = useQuery({ queryKey: ["cmd-colleges"], queryFn: () => get("/colleges"), enabled: !!me && sa && cmdOpen });
 
-  const noteItems = staff ? (Array.isArray(notes.data) ? notes.data : []) : (notes.data?.notifications ?? []);
+  const noteItems: any[] = Array.isArray(notes.data) ? notes.data : [];
+  const unreadCount = noteItems.filter(n => !n.read).length;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -80,7 +81,6 @@ export function Header({
       } else if (e.key === "Escape") {
         setCmdOpen(false);
         setNotifOpen(false);
-        setHelpOpen(false);
         setUserOpen(false);
       }
     };
@@ -100,12 +100,19 @@ export function Header({
   useEffect(() => {
     const onDoc = (e: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) setNotifOpen(false);
-      if (helpRef.current && !helpRef.current.contains(e.target as Node)) setHelpOpen(false);
       if (userRef.current && !userRef.current.contains(e.target as Node)) setUserOpen(false);
     };
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
   }, []);
+
+  const markNotificationsRead = async () => {
+    if (!unreadCount) return;
+    try {
+      await send("/admin/notifications/read", {});
+      qc.invalidateQueries({ queryKey: ["header-notes"] });
+    } catch {}
+  };
 
   const cmdResults = useMemo(() => {
     const staticPages = staff
@@ -121,7 +128,7 @@ export function Header({
           { label: "Classes & PDFs", group: "Users & Jobs", to: "/videos" },
           { label: "Job Applications", group: "Users & Jobs", to: "/placements" },
           { label: "Worker & Tutor Logs", group: "System", to: "/logs" },
-          { label: "Settings", group: "System", to: "/profile" },
+          { label: "Account Settings", group: "System", to: "/profile?tab=security" },
         ]
       : [
           { label: "Dashboard", group: "Overview", to: "/" },
@@ -131,10 +138,10 @@ export function Header({
           { label: "Classes & PDFs", group: "Users & Jobs", to: "/videos" },
           { label: "Job Applications", group: "Users & Jobs", to: "/placements" },
           { label: "My Results", group: "Assessments", to: "/results" },
-          { label: "Settings", group: "System", to: "/profile" },
+          { label: "My Profile", group: "System", to: "/profile?tab=personal" },
         ];
     const exItems = (exams.data ?? []).map((e: any) => ({ label: e.title, sub: `${e.totalMarks ?? 0} marks`, group: "Examination", to: "/manage?tab=create&view=list" }));
-    const ivItems = (interviews.data ?? []).map((i: any) => ({ label: `${i.title}${i.candidate?.name ? ` (${i.candidate.name})` : ""}`, sub: i.status, group: "Interview", to: "/interviews" }));
+    const ivItems = (interviews.data ?? []).map((i: any) => ({ label: `${i.title}${i.candidateName || i.candidate?.name ? ` (${i.candidateName || i.candidate?.name})` : ""}`, sub: i.status, group: "Interview", to: "/interviews" }));
     const ocItems = (onlineClasses.data ?? []).map((c: any) => ({ label: c.title, sub: c.collegeId?.name ?? "", group: "Online Class", to: "/online-classes" }));
     const clsItems = (classes.data ?? []).map((v: any) => ({ label: v.title, sub: v.unit ?? "", group: "Classes & PDF", to: "/videos" }));
     const asgItems = (assignments.data ?? []).map((a: any) => ({ label: a.title, sub: "", group: "Assignment", to: "/assignments" }));
@@ -147,74 +154,104 @@ export function Header({
 
   if (!me) return null;
   const crumbs = getBreadcrumbs(loc.pathname, loc.search);
+  const orgLabel = me.college?.name || "Smart Campus";
   const initials = (me.name || "U").split(" ").map((w: string) => w[0]).join("").slice(0, 2).toUpperCase();
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-zinc-200/80 bg-white/85 px-4 backdrop-blur-md md:px-6 dark:border-zinc-800 dark:bg-[#09090B]/85">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-zinc-200/80 bg-white/90 px-4 backdrop-blur-md md:px-6 dark:border-zinc-800/90 dark:bg-[#09090B]/90">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={onOpenMobile}
-            className="md:hidden rounded-lg border border-zinc-200 p-1.5 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300"
+            className="rounded-lg border border-zinc-200 p-1.5 text-zinc-600 transition hover:bg-zinc-100 md:hidden dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
             aria-label="Open menu"
           >
             <Menu size={16} />
           </button>
-          <div className="flex items-center gap-2 md:hidden">
-            <GraduationCap size={16} className="text-indigo-600" />
-          </div>
+
+          <button
+            type="button"
+            onClick={() => nav("/")}
+            className="flex items-center gap-2 rounded-lg text-left transition hover:opacity-85 md:hidden"
+          >
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-indigo-600 text-white shadow-xs">
+              <GraduationCap size={15} />
+            </span>
+            <span className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-white">{orgLabel}</span>
+          </button>
+
           <nav aria-label="Breadcrumb" className="hidden sm:flex items-center gap-1.5 text-xs">
-            <span className="font-medium text-zinc-400">{me.college?.code ?? "Platform"}</span>
+            <span className="font-medium text-zinc-500 dark:text-zinc-400">{me.college?.code ?? orgLabel}</span>
             {crumbs.map((c, idx) => (
               <span key={idx} className="flex items-center gap-1.5">
-                <ChevronRight size={12} className="text-zinc-400" />
-                <span className={idx === crumbs.length - 1 ? "font-semibold text-zinc-900 dark:text-white" : "text-zinc-500"}>{c}</span>
+                <ChevronRight size={12} className="text-zinc-300 dark:text-zinc-700" />
+                <span className={idx === crumbs.length - 1 ? "font-semibold text-zinc-900 dark:text-white" : "text-zinc-500 dark:text-zinc-400"}>
+                  {c}
+                </span>
               </span>
             ))}
           </nav>
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Global Search Trigger */}
+          {/* Functional Global Search */}
           <button
             type="button"
             onClick={() => { setCmdQuery(""); setCmdOpen(true); }}
-            className="hidden sm:flex items-center gap-2.5 rounded-lg border border-zinc-200/90 bg-zinc-50/70 px-3 py-1.5 text-xs text-zinc-500 transition hover:border-zinc-300 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/70 dark:hover:border-zinc-700"
+            className="hidden sm:flex h-8 items-center gap-2.5 rounded-lg border border-zinc-200/90 bg-zinc-50/70 px-3 text-xs text-zinc-500 transition hover:border-zinc-300 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
           >
             <Search size={13} />
-            <span>Quick search…</span>
+            <span>Search…</span>
             <kbd className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800">Ctrl K</kbd>
           </button>
           <button
             type="button"
             onClick={() => { setCmdQuery(""); setCmdOpen(true); }}
-            className="sm:hidden btn-ghost !p-2"
+            className="btn-ghost sm:hidden !h-8 !w-8 !p-0"
             aria-label="Search"
           >
             <Search size={15} />
           </button>
 
-          {/* Notifications */}
+          {/* Backend-connected Notifications */}
           <div ref={notifRef} className="relative">
-            <button type="button" onClick={() => setNotifOpen(o => !o)} className="btn-ghost relative !p-2" aria-label="Notifications">
+            <button
+              type="button"
+              onClick={() => { setNotifOpen(o => !o); setUserOpen(false); }}
+              className="btn-ghost relative !h-8 !w-8 !p-0"
+              aria-label="Notifications"
+            >
               <Bell size={15} />
-              {noteItems.length > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-indigo-600" />}
+              {unreadCount > 0 && (
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-indigo-600 ring-2 ring-white dark:ring-[#09090B]" />
+              )}
             </button>
             {notifOpen && (
-              <div className="animate-scale-in absolute right-0 z-40 mt-2 w-80 rounded-xl border border-zinc-200 bg-white p-3 shadow-xl dark:border-zinc-800 dark:bg-[#111114]">
+              <div className="animate-scale-in absolute right-0 z-40 mt-2 w-80 rounded-xl border border-zinc-200/90 bg-white p-3 shadow-lg shadow-zinc-900/5 dark:border-zinc-800 dark:bg-[#111114]">
                 <div className="mb-2 flex items-center justify-between border-b border-zinc-100 pb-2 dark:border-zinc-800">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Notifications</span>
-                  <span className="text-[11px] text-zinc-400 tabular-nums">{noteItems.length}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Notifications</span>
+                    {unreadCount > 0 && (
+                      <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
+                        {unreadCount} new
+                      </span>
+                    )}
+                  </div>
+                  {unreadCount > 0 && (
+                    <button type="button" onClick={markNotificationsRead} className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                      Mark all read
+                    </button>
+                  )}
                 </div>
                 <div className="max-h-64 space-y-1.5 overflow-y-auto">
                   {!noteItems.length ? (
-                    <p className="py-5 text-center text-xs text-zinc-400">No unread notifications</p>
+                    <p className="py-6 text-center text-xs text-zinc-400">No notifications</p>
                   ) : (
                     noteItems.slice(0, 8).map((n: any) => (
-                      <div key={n._id} className="rounded-lg bg-zinc-50 p-2.5 text-xs dark:bg-zinc-900">
+                      <div key={n._id} className={`rounded-lg p-2.5 text-xs ${n.read ? "bg-zinc-50/70 dark:bg-zinc-900/50" : "bg-indigo-50/60 ring-1 ring-indigo-100 dark:bg-indigo-950/30 dark:ring-indigo-900/40"}`}>
                         <div className="font-medium text-zinc-900 dark:text-white">{n.title}</div>
-                        <div className="mt-0.5 text-zinc-500">{n.body}</div>
+                        <div className="mt-0.5 text-zinc-500 dark:text-zinc-400">{n.body}</div>
                       </div>
                     ))
                   )}
@@ -223,72 +260,71 @@ export function Header({
             )}
           </div>
 
-          {/* Help / Support */}
-          <div ref={helpRef} className="relative">
-            <button type="button" onClick={() => setHelpOpen(o => !o)} className="btn-ghost !p-2" aria-label="Help & Support" title="Help & Support">
-              <HelpCircle size={15} />
-            </button>
-            {helpOpen && (
-              <div className="animate-scale-in absolute right-0 z-40 mt-2 w-72 rounded-xl border border-zinc-200 bg-white p-3.5 text-xs shadow-xl space-y-2.5 dark:border-zinc-800 dark:bg-[#111114]">
-                <div className="font-semibold text-zinc-900 dark:text-white">Platform Support &amp; Shortcuts</div>
-                <div className="space-y-1.5 text-zinc-500">
-                  <div className="flex justify-between"><span>Quick Command Search</span><kbd className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl + K</kbd></div>
-                  <div className="flex justify-between"><span>Close Active Modal</span><kbd className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Esc</kbd></div>
-                </div>
-                <div className="border-t border-zinc-100 pt-2 text-[11px] text-zinc-500 dark:border-zinc-800">
-                  AI Proctoring uses live webcam &amp; microphone analysis only. No screen recording is performed.
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Theme Toggle */}
-          <button type="button" className="btn-ghost !p-2" onClick={onToggleDark} aria-label="Toggle color theme" title={dark ? "Light Mode" : "Dark Mode"}>
+          {/* Theme Switch */}
+          <button
+            type="button"
+            className="btn-ghost !h-8 !w-8 !p-0"
+            onClick={onToggleDark}
+            aria-label="Toggle color theme"
+            title={dark ? "Switch to Light Mode" : "Switch to Dark Mode"}
+          >
             {dark ? <Sun size={15} /> : <Moon size={15} />}
           </button>
 
-          {/* Profile Menu */}
+          {/* Authenticated User Profile Menu */}
           <div ref={userRef} className="relative">
             <button
               type="button"
-              onClick={() => setUserOpen(o => !o)}
-              className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-left transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#111114] dark:hover:bg-zinc-900"
+              onClick={() => { setUserOpen(o => !o); setNotifOpen(false); }}
+              className="flex h-8 items-center gap-2 rounded-lg border border-zinc-200/90 bg-white px-2 text-left transition hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#111114] dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
             >
-              <div className="grid h-6 w-6 place-items-center rounded-md bg-indigo-600 text-[10px] font-semibold text-white">
+              <div className="grid h-5 w-5 place-items-center rounded bg-indigo-600 text-[10px] font-semibold text-white">
                 {initials}
               </div>
-              <span className="hidden lg:inline text-xs font-medium text-zinc-800 dark:text-zinc-200">{me.name}</span>
+              <span className="hidden lg:inline max-w-32 truncate text-xs font-medium text-zinc-800 dark:text-zinc-200">{me.name}</span>
+              <ChevronDown size={12} className="hidden lg:inline text-zinc-400" />
             </button>
             {userOpen && (
-              <div className="animate-scale-in absolute right-0 z-40 mt-2 w-52 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl dark:border-zinc-800 dark:bg-[#111114]">
-                <div className="border-b border-zinc-100 px-2.5 py-2 text-xs dark:border-zinc-800">
-                  <div className="font-semibold text-zinc-900 dark:text-white">{me.name}</div>
-                  <div className="truncate text-zinc-500">{me.email}</div>
-                  <div className="mt-1 inline-block rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+              <div className="animate-scale-in absolute right-0 z-40 mt-2 w-60 rounded-xl border border-zinc-200/90 bg-white p-1.5 shadow-lg shadow-zinc-900/5 dark:border-zinc-800 dark:bg-[#111114]">
+                <div className="border-b border-zinc-100 px-2.5 py-2.5 text-xs dark:border-zinc-800">
+                  <div className="truncate font-semibold text-zinc-900 dark:text-white">{me.name}</div>
+                  <div className="truncate text-zinc-500 dark:text-zinc-400">{me.email}</div>
+                  <div className="mt-1.5 inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
                     {me.role.replace("_", " ")}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => { setUserOpen(false); nav("/profile"); }}
-                  className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                >
-                  <Settings size={14} /> Settings &amp; Profile
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setUserOpen(false); logout(); }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
-                >
-                  <LogOut size={14} /> Sign out
-                </button>
+                <div className="py-1">
+                  <button
+                    type="button"
+                    onClick={() => { setUserOpen(false); nav("/profile?tab=personal"); }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <User size={14} className="text-zinc-400" /> My Profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setUserOpen(false); nav("/profile?tab=security"); }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <Settings size={14} className="text-zinc-400" /> Account Settings
+                  </button>
+                </div>
+                <div className="border-t border-zinc-100 pt-1 dark:border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => { setUserOpen(false); logout(); }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                  >
+                    <LogOut size={14} /> Logout
+                  </button>
+                </div>
               </div>
             )}
           </div>
         </div>
       </header>
 
-      {/* Raycast/Linear-style Command Search Modal */}
+      {/* Command Search Modal */}
       {cmdOpen && (
         <div className="animate-fade-in fixed inset-0 z-[70] grid place-items-start justify-center bg-zinc-950/55 pt-20 p-4 backdrop-blur-[2px]" onMouseDown={e => { if (e.target === e.currentTarget) setCmdOpen(false); }}>
           <div className="animate-scale-in w-full max-w-lg overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-[#111114]">
@@ -311,7 +347,7 @@ export function Header({
                   }
                 }}
               />
-              <button type="button" onClick={() => setCmdOpen(false)} className="text-zinc-400 hover:text-zinc-700"><X size={15} /></button>
+              <button type="button" onClick={() => setCmdOpen(false)} className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"><X size={15} /></button>
             </div>
             <div className="max-h-72 overflow-y-auto p-1.5">
               {!cmdResults.length ? (

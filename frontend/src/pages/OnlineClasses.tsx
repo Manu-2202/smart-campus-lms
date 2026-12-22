@@ -115,6 +115,7 @@ export default function OnlineClasses() {
   const [busy, setBusy] = useState(false);
 
   const [viewMode, setViewMode] = useState<"table" | "calendar">("table");
+  const [statusFilter, setStatusFilter] = useState<"all" | "live" | "upcoming" | "completed" | "cancelled">("all");
   const [calMonth, setCalMonth] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -166,7 +167,13 @@ export default function OnlineClasses() {
     cancelled: rows.filter(r => r.status === "cancelled").length,
   }), [rows]);
 
-  const filteredRows = rows;
+  const filteredRows = useMemo(() => {
+    if (statusFilter === "upcoming") return rows.filter(r => r.status === "scheduled");
+    if (statusFilter === "live") return rows.filter(r => r.status === "live");
+    if (statusFilter === "completed") return rows.filter(r => r.status === "completed");
+    if (statusFilter === "cancelled") return rows.filter(r => r.status === "cancelled");
+    return rows;
+  }, [rows, statusFilter]);
 
   const meetUrlOf = (c: any) => c?.googleMeetUrl || c?.meetUrl || "";
 
@@ -732,6 +739,38 @@ export default function OnlineClasses() {
               </div>
             )}
 
+            {/* Horizontal Status Filter Tabs inside All Classes */}
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+              {([
+                { id: "all", label: "All Classes", count: counts.all },
+                { id: "live", label: "Live Classes", count: counts.live },
+                { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
+                { id: "completed", label: "Completed Classes", count: counts.completed },
+                { id: "cancelled", label: "Cancelled Classes", count: counts.cancelled },
+              ] as const).map(st => {
+                const active = statusFilter === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setStatusFilter(st.id)}
+                    className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                      active
+                        ? "bg-indigo-600 text-white shadow-xs"
+                        : "bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                    }`}
+                  >
+                    <span>{st.label}</span>
+                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                      active ? "bg-white/20 text-white" : "bg-white text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                    }`}>
+                      {st.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             {viewMode === "table" ? (
               <DataTable
                 rows={filteredRows}
@@ -950,11 +989,41 @@ export default function OnlineClasses() {
         )
       ) : (
         /* Student-Facing Enrolled Online Classes Interface */
-        !filteredRows.length ? (
-          <EmptyState text="No online classes available in this view" icon={MonitorPlay} />
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {filteredRows.map((c: any) => {
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+            {([
+              { id: "all", label: "All Classes", count: counts.all },
+              { id: "live", label: "Live Classes", count: counts.live },
+              { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
+              { id: "completed", label: "Completed Classes", count: counts.completed },
+            ] as const).map(st => {
+              const active = statusFilter === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setStatusFilter(st.id)}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                    active
+                      ? "bg-indigo-600 text-white shadow-xs"
+                      : "bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  }`}
+                >
+                  <span>{st.label}</span>
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                    active ? "bg-white/20 text-white" : "bg-white text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                  }`}>
+                    {st.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {!filteredRows.length ? (
+            <EmptyState text="No online classes available in this view" icon={MonitorPlay} />
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {filteredRows.map((c: any) => {
               const url = meetUrlOf(c);
               const end = c.endTime || new Date(new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000).toISOString();
               return (
@@ -999,8 +1068,9 @@ export default function OnlineClasses() {
                 </div>
               );
             })}
-          </div>
-        )
+            </div>
+          )}
+        </div>
       )}
 
       {/* Create New Class Modal */}

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Building2, Plus, ShieldCheck } from "lucide-react";
+import { Building2, Plus } from "lucide-react";
 import { get, send } from "../lib/api";
 import { Empty, ErrorBox, FormInput, Modal, Page, PasswordInput, Skeleton, StatusBadge, useConfirm, useToast } from "../components/ui";
 
@@ -10,8 +10,6 @@ export default function Colleges() {
   const { confirm } = useConfirm();
   const { data: colleges = [], isLoading, error } = useQuery({ queryKey: ["colleges"], queryFn: () => get("/colleges") });
   const [editing, setEditing] = useState<any>(null);
-  const [adminModal, setAdminModal] = useState<any>(null);
-  const [deptModal, setDeptModal] = useState<any>(null);
   const [saving, setSaving] = useState(false);
 
   const saveTutor = async () => {
@@ -71,33 +69,6 @@ export default function Colleges() {
     qc.invalidateQueries({ queryKey: ["colleges"] });
   };
 
-  const createAdmin = async () => {
-    try {
-      await send(`/colleges/${adminModal.collegeId}/admin`, {
-        name: adminModal.name,
-        email: adminModal.email,
-        password: adminModal.password,
-      });
-      toast.success("Tutor login created", `${adminModal.email} assigned to ${adminModal.collegeName}.`);
-      setAdminModal(null);
-      qc.invalidateQueries({ queryKey: ["colleges"] });
-    } catch (e: any) {
-      toast.error("Create failed", e.message);
-    }
-  };
-
-  const createDept = async () => {
-    try {
-      await send("/admin/departments", { collegeId: deptModal.collegeId, name: deptModal.name, code: deptModal.code });
-      toast.success("Department added", `${deptModal.name} added to ${deptModal.collegeName}.`);
-      setDeptModal(null);
-      qc.invalidateQueries({ queryKey: ["colleges"] });
-      qc.invalidateQueries({ queryKey: ["depts"] });
-    } catch (e: any) {
-      toast.error("Failed", e.message);
-    }
-  };
-
   if (isLoading) return <Skeleton h="h-48" />;
   if (error) return <ErrorBox e={error} />;
 
@@ -125,16 +96,11 @@ export default function Colleges() {
                 </div>
                 <StatusBadge label={c.active ? "Active" : "Inactive"} tone={c.active ? "success" : "danger"} />
               </div>
-              <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-center text-xs dark:bg-slate-800/60">
-                <div><div className="font-semibold text-base tabular-nums">{c.departmentsCount ?? 0}</div><div className="text-slate-500">Depts</div></div>
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-center text-xs dark:bg-slate-800/60">
                 <div><div className="font-semibold text-base tabular-nums">{c.usersCount ?? 0}</div><div className="text-slate-500">Users</div></div>
                 <div><div className="font-semibold text-base tabular-nums">{c.examsCount ?? 0}</div><div className="text-slate-500">Exams</div></div>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <button className="btn text-xs" onClick={() => setAdminModal({ collegeId: c._id, collegeName: c.name, name: "", email: "", password: "" })}>
-                  <ShieldCheck size={13} /> Add Tutor Login
-                </button>
-                <button className="btn-ghost text-xs" onClick={() => setDeptModal({ collegeId: c._id, collegeName: c.name, name: "", code: "" })}>+ Department</button>
                 <button className="btn-ghost text-xs" onClick={() => setEditing({ ...c })}>Edit</button>
                 <button className="btn-ghost text-xs" onClick={() => toggleActive(c)}>{c.active ? "Deactivate" : "Activate"}</button>
                 <button className="btn-ghost text-xs text-red-600" onClick={() => delCollege(c)}>Delete</button>
@@ -179,28 +145,6 @@ export default function Colleges() {
         </Modal>
       )}
 
-      {adminModal && (
-        <Modal title={`Add Tutor Login — ${adminModal.collegeName}`} onClose={() => setAdminModal(null)}>
-          <FormInput label="Name *" placeholder="Full name" value={adminModal.name} onChange={e => setAdminModal({ ...adminModal, name: e.target.value })} />
-          <FormInput label="Email *" type="email" placeholder="tutor@example.com" value={adminModal.email} onChange={e => setAdminModal({ ...adminModal, email: e.target.value })} />
-          <PasswordInput label="Password *" placeholder="Min 10 characters" value={adminModal.password} onChange={e => setAdminModal({ ...adminModal, password: e.target.value })} />
-          <div className="flex justify-end gap-2">
-            <button type="button" className="btn-ghost" onClick={() => setAdminModal(null)}>Cancel</button>
-            <button type="button" className="btn" onClick={createAdmin}>Create Login</button>
-          </div>
-        </Modal>
-      )}
-
-      {deptModal && (
-        <Modal title={`Add Department — ${deptModal.collegeName}`} onClose={() => setDeptModal(null)}>
-          <FormInput label="Department Name *" placeholder="e.g. Computer Science" value={deptModal.name} onChange={e => setDeptModal({ ...deptModal, name: e.target.value })} />
-          <FormInput label="Department Code *" placeholder="e.g. CSE" value={deptModal.code} onChange={e => setDeptModal({ ...deptModal, code: e.target.value })} />
-          <div className="flex justify-end gap-2">
-            <button type="button" className="btn-ghost" onClick={() => setDeptModal(null)}>Cancel</button>
-            <button type="button" className="btn" onClick={createDept}>Add Department</button>
-          </div>
-        </Modal>
-      )}
     </Page>
   );
 }

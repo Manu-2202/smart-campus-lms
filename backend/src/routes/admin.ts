@@ -198,7 +198,7 @@ r.post("/users", requireRole(...deptLeaders), validate(userSchema), ah(async (re
   const b = req.body;
   const actor = req.user!;
   if (b.role === "super_admin" && actor.role !== "super_admin") throw new ApiError(403, "FORBIDDEN", "Only Super Admin can create Super Admins");
-  if (b.role === "college_admin" && !["super_admin", "college_admin"].includes(actor.role)) throw new ApiError(403, "FORBIDDEN", "Only Admins can create College Admins");
+  if (b.role === "college_admin" && actor.role !== "super_admin") throw new ApiError(403, "FORBIDDEN", "Only Super Admin can create Tutor Logins");
   if (actor.role === "hod" && !["faculty", "student"].includes(b.role)) throw new ApiError(403, "FORBIDDEN", "HOD can only manage faculty and students");
 
   const collegeId = b.role === "super_admin" ? undefined : resolveCollegeScope(req, b.collegeId);
@@ -255,7 +255,7 @@ r.post("/users/bulk", requireRole(...deptLeaders), validate(bulkUsersSchema), ah
     const email = b.email.toLowerCase();
     try {
       if (b.role === "super_admin" && actor.role !== "super_admin") throw new ApiError(403, "FORBIDDEN", "Only Super Admin can create Super Admins");
-      if (b.role === "college_admin" && !["super_admin", "college_admin"].includes(actor.role)) throw new ApiError(403, "FORBIDDEN", "Only Admins can create College Admins");
+      if (b.role === "college_admin" && actor.role !== "super_admin") throw new ApiError(403, "FORBIDDEN", "Only Super Admin can create Tutor Logins");
       if (actor.role === "hod" && !["faculty", "student"].includes(b.role)) throw new ApiError(403, "FORBIDDEN", "HOD can only manage faculty and students");
 
       let collegeId: string | undefined;

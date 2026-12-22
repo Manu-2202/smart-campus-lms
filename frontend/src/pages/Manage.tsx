@@ -700,10 +700,12 @@ function UserSection({ collegeId }: { collegeId: string }) {
 
   useEffect(() => { setF((p: any) => ({ ...p, collegeId: collegeId || p.collegeId })); }, [collegeId]);
 
-  const roles = [
-    { value: "student", label: "User" },
-    { value: "college_admin", label: "Tutor Admin" },
-  ];
+  const roles = sa
+    ? [
+        { value: "student", label: "User" },
+        { value: "college_admin", label: "Tutor Admin" },
+      ]
+    : [{ value: "student", label: "User" }];
 
   const create = async () => {
     try {
@@ -850,13 +852,15 @@ function UserSection({ collegeId }: { collegeId: string }) {
 
       <div className="grid gap-5 lg:grid-cols-3">
         <div className="card space-y-3">
-          <h3 className="font-semibold">Add User / Tutor Admin</h3>
+          <h3 className="font-semibold">{sa ? "Add User / Tutor Admin" : "Add User"}</h3>
           <FormInput label="Full Name" placeholder="Full Name" value={f.name ?? ""} onChange={e => setF((p: any) => ({ ...p, name: e.target.value }))} />
           <FormInput label="Email" placeholder="name@campus.edu" value={f.email ?? ""} onChange={e => setF((p: any) => ({ ...p, email: e.target.value }))} />
           <PasswordInput label="Temporary Password" placeholder="Min 10 characters" value={f.password ?? ""} onChange={e => setF((p: any) => ({ ...p, password: e.target.value }))} />
-          <SelectField label="Role" value={f.role} onChange={e => setF((p: any) => ({ ...p, role: e.target.value }))}>
-            {roles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-          </SelectField>
+          {sa && (
+            <SelectField label="Role" value={f.role} onChange={e => setF((p: any) => ({ ...p, role: e.target.value }))}>
+              {roles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+            </SelectField>
+          )}
           {sa && (
             <SelectField label="Tutor" value={f.collegeId} onChange={e => setF((p: any) => ({ ...p, collegeId: e.target.value }))}>
               <option value="">Select tutor</option>
@@ -876,11 +880,13 @@ function UserSection({ collegeId }: { collegeId: string }) {
             searchValue={(u: any) => `${u.name} ${u.email} ${u.rollNo ?? ""}`}
             emptyText="No users found"
             filters={
-              <select className="input !w-40 !py-1.5 text-xs" value={roleFilter} onChange={e => setRoleFilter(e.target.value)}>
-                <option value="">All roles</option>
-                <option value="student">Users</option>
-                <option value="college_admin">Tutor Admins</option>
-              </select>
+              sa ? (
+                <select className="input !w-40 !py-1.5 text-xs" value={roleFilter} onChange={e => setRoleFilter(e.target.value)}>
+                  <option value="">All roles</option>
+                  <option value="student">Users</option>
+                  <option value="college_admin">Tutor Admins</option>
+                </select>
+              ) : undefined
             }
             columns={[
               {
@@ -933,9 +939,11 @@ function UserSection({ collegeId }: { collegeId: string }) {
           <FormInput label="Full Name" value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} />
           <FormInput label="Email" value={editing.email} onChange={e => setEditing({ ...editing, email: e.target.value })} />
           <div className="grid grid-cols-2 gap-3">
-            <SelectField label="Role" value={editing.role} onChange={e => setEditing({ ...editing, role: e.target.value })}>
-              {roles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-            </SelectField>
+            {sa && (
+              <SelectField label="Role" value={editing.role} onChange={e => setEditing({ ...editing, role: e.target.value })}>
+                {roles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </SelectField>
+            )}
             <FormInput label="Roll Number" value={editing.rollNo ?? ""} onChange={e => setEditing({ ...editing, rollNo: e.target.value })} />
           </div>
           <ToggleSwitch label="Account Active" checked={!!editing.active} onChange={v => setEditing({ ...editing, active: v })} />
@@ -973,7 +981,7 @@ export default function Manage() {
   return (
     <Page
       title="Create Examination & Add Users"
-      subtitle="Build proctored examinations step-by-step and add users or tutor admins"
+      subtitle={sa ? "Build proctored examinations step-by-step and add users or tutor admins" : "Build proctored examinations step-by-step and add users"}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {sa && (

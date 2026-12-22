@@ -4,12 +4,11 @@ import {
   AlertTriangle, Briefcase, CheckCircle2, ExternalLink, Mail, Paperclip,
   Send, Trash2, Upload, Users,
 } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { get, send, uploadRaw } from "../lib/api";
 import { useAuth, isAdmin, isSuperAdmin } from "../lib/auth";
 import {
   DashboardCard, DataTable, DropdownMenu, EmptyState, FormInput,
-  Modal, Page, SelectField, StatusBadge, ToggleSwitch, fmt,
+  Modal, Page, SelectField, StatusBadge, fmt,
   useConfirm, useToast,
 } from "../components/ui";
 import { StudentAssigner } from "../components/StudentAssigner";
@@ -40,7 +39,7 @@ export default function Placements() {
   const toast = useToast();
   const { confirm } = useConfirm();
 
-  const [staffTab, setStaffTab] = useState<"applications" | "drives" | "profiles">("applications");
+  const [staffTab, setStaffTab] = useState<"applications" | "drives">("applications");
   const [driveTab, setDriveTab] = useState<"placement" | "mail">("placement");
   const [userTab, setUserTab] = useState<"open" | "mine">("open");
   const [collegeId, setCollegeId] = useState("");
@@ -64,8 +63,6 @@ export default function Placements() {
     queryFn: () => get("/placements/applications/me"),
     enabled: !admin && !!me,
   });
-  const stats = useQuery({ queryKey: ["pstats", effCol || "all"], queryFn: () => get("/placements/stats", effCol ? { collegeId: effCol } : {}), enabled: admin && scopeEnabled });
-  const profiles = useQuery({ queryKey: ["pprofiles", effCol || "all"], queryFn: () => get("/placements/profiles", effCol ? { collegeId: effCol } : {}), enabled: admin && scopeEnabled });
   const students = useQuery({ queryKey: ["students-list", effCol || "all"], queryFn: () => get("/admin/users", { role: "student", ...(effCol ? { collegeId: effCol } : {}), pageSize: 200 }), enabled: admin && scopeEnabled });
   const mailCfg = useQuery({ queryKey: ["mail-config"], queryFn: () => get("/placements/mail/config"), enabled: admin });
   const mailLogs = useQuery({ queryKey: ["mail-logs", effCol || "all"], queryFn: () => get("/placements/mail/logs", effCol ? { collegeId: effCol } : {}), enabled: admin && scopeEnabled });
@@ -81,7 +78,6 @@ export default function Placements() {
   const [mail, setMail] = useState({
     subject: "",
     message: "",
-    eligibleOnly: false,
     studentIds: [] as string[],
     attachments: [] as AttachmentItem[],
   });
@@ -89,11 +85,10 @@ export default function Placements() {
   const [mailSending, setMailSending] = useState(false);
 
   // Job drive announcement state
-  const [a, setA] = useState<any>({ eligibleOnly: false, studentIds: [] as string[], attachments: [] as AttachmentItem[] });
+  const [a, setA] = useState<any>({ studentIds: [] as string[], attachments: [] as AttachmentItem[] });
   const [annUploading, setAnnUploading] = useState(false);
   const [prev, setPrev] = useState<any>(null);
   const [editAnn, setEditAnn] = useState<any>(null);
-  const [editProf, setEditProf] = useState<any>(null);
 
   const body = () => ({
     ...(effCol ? { collegeId: effCol } : {}),
@@ -105,7 +100,6 @@ export default function Placements() {
     minCgpa: a.minCgpa ? Number(a.minCgpa) : undefined,
     deadline: a.deadline || undefined,
     link: normalizeApplyUrl(a.link) || undefined,
-    eligibleOnly: !!a.eligibleOnly,
     studentIds: a.studentIds ?? [],
     attachments: a.attachments ?? [],
     departments: [],
@@ -117,8 +111,6 @@ export default function Placements() {
     qc.invalidateQueries({ queryKey: ["ann"] });
     qc.invalidateQueries({ queryKey: ["job-apps"] });
     qc.invalidateQueries({ queryKey: ["my-job-apps"] });
-    qc.invalidateQueries({ queryKey: ["pstats"] });
-    qc.invalidateQueries({ queryKey: ["pprofiles"] });
     qc.invalidateQueries({ queryKey: ["mail-logs"] });
   };
 
@@ -249,7 +241,7 @@ export default function Placements() {
       setMailSending(true);
       const res = await send("/placements/mail/send", payload);
       reportDelivery(res, "Mail");
-      setMail({ subject: "", message: "", eligibleOnly: false, studentIds: [], attachments: [] });
+      setMail({ subject: "", message: "", studentIds: [], attachments: [] });
       refreshAll();
     } catch (e: any) {
       toast.error("Mail send failed", e.message);
@@ -287,32 +279,6 @@ export default function Placements() {
     }
   };
 
-  const saveProf = async () => {
-    try {
-      const p = {
-        ...(effCol ? { collegeId: effCol } : {}),
-        student: editProf.studentId,
-        cgpa: Number(editProf.cgpa),
-        backlogs: Number(editProf.backlogs || 0),
-        phone: editProf.phone || undefined,
-        skills: String(editProf.skillsText || "").split(",").map((x: string) => x.trim()).filter(Boolean),
-        eligible: !!editProf.eligible,
-      };
-      await (editProf._id ? send(`/placements/profiles/${editProf._id}`, p, "PATCH") : send("/placements/profiles", p));
-      setEditProf(null);
-      toast.success("User profile saved");
-      refreshAll();
-    } catch (e: any) { toast.error("Save failed", e.message); }
-  };
-
-  const delProf = async (id: string) => {
-    if (await confirm({ variant: "delete", title: "Delete user profile?", confirmLabel: "Delete" })) {
-      await send(`/placements/profiles/${id}`, {}, "DELETE");
-      toast.success("Profile deleted");
-      refreshAll();
-    }
-  };
-
   const myAppByAnn = new Map<string, any>((myApps.data ?? []).map((x: any) => [String(x.announcement?._id ?? x.announcement), x]));
 
   return (
@@ -340,7 +306,6 @@ export default function Placements() {
               {([
                 ["applications", `Applications (${apps.data?.length ?? 0})`],
                 ["drives", "Post Job Drive & Mail"],
-                ["profiles", `User Profiles (${profiles.data?.length ?? 0})`],
               ] as const).map(([k, label]) => (
                 <button key={k} type="button" className={staffTab === k ? "btn !py-1.5 !px-3 text-xs" : "btn-ghost !border-0 !shadow-none !py-1.5 !px-3 text-xs"} onClick={() => setStaffTab(k)}>
                   {label}
@@ -444,13 +409,11 @@ export default function Placements() {
       {/* STAFF / TUTOR ADMIN VIEW */}
       {admin && staffTab === "applications" && (
         <div className="space-y-4">
-          {stats.data && (
-            <div className="grid gap-4 sm:grid-cols-3">
-              <DashboardCard label="Total Applications" value={apps.data?.length ?? 0} hint={activeTutorName} icon={Briefcase} accent="indigo" />
-              <DashboardCard label="Users in Scope" value={students.data?.length ?? 0} hint="Active candidate users" icon={Users} accent="sky" />
-              <DashboardCard label="Eligible Profiles" value={stats.data.eligible} hint="Marked eligible for drives" accent="emerald" />
-            </div>
-          )}
+          <div className="grid gap-4 sm:grid-cols-3">
+            <DashboardCard label="Total Applications" value={apps.data?.length ?? 0} hint={activeTutorName} icon={Briefcase} accent="indigo" />
+            <DashboardCard label="Posted Job Drives" value={ann.data?.length ?? 0} hint="Active listings" icon={ExternalLink} accent="emerald" />
+            <DashboardCard label="Users in Scope" value={students.data?.length ?? 0} hint="Active candidate users" icon={Users} accent="sky" />
+          </div>
 
           <DataTable
             rows={apps.data ?? []}
@@ -576,7 +539,6 @@ export default function Placements() {
                     </div>
                   )}
                 </div>
-                <ToggleSwitch label="Eligible User Profiles Only" checked={mail.eligibleOnly} onChange={v => setMail(p => ({ ...p, eligibleOnly: v }))} />
                 <div>
                   <div className="mb-1 text-xs font-medium text-slate-500">Select specific users in {activeTutorName} (optional)</div>
                   <StudentAssigner selected={mail.studentIds} onChange={ids => setMail(p => ({ ...p, studentIds: ids }))} collegeId={effCol || undefined} maxHeight="max-h-32" />
@@ -650,7 +612,6 @@ export default function Placements() {
                     </div>
                   )}
                 </div>
-                <ToggleSwitch label="Eligible User Profiles Only" checked={!!a.eligibleOnly} onChange={v => setA((p: any) => ({ ...p, eligibleOnly: v }))} />
                 <div>
                   <div className="mb-1 text-xs font-medium text-slate-500">Target specific users (optional)</div>
                   <StudentAssigner selected={a.studentIds ?? []} onChange={ids => setA((p: any) => ({ ...p, studentIds: ids }))} collegeId={effCol || undefined} maxHeight="max-h-28" />
@@ -685,7 +646,7 @@ export default function Placements() {
                           const r = await send("/placements/announcements/send", { ...body(), confirm: true });
                           reportDelivery(r, "Job drive");
                           setPrev(null);
-                          setA({ eligibleOnly: false, studentIds: [], attachments: [] });
+                          setA({ studentIds: [], attachments: [] });
                           refreshAll();
                         } catch (e: any) { toast.error("Publish failed", e.message); }
                       }}
@@ -725,61 +686,6 @@ export default function Placements() {
               </div>
             </div>
           )}
-        </div>
-      )}
-
-      {admin && staffTab === "profiles" && (
-        <div className="space-y-4">
-          {stats.data?.byDept?.length > 0 && (
-            <div className="card">
-              <h3 className="mb-3 text-sm font-semibold">User Profiles by Department</h3>
-              <div style={{ height: 210 }}>
-                <ResponsiveContainer>
-                  <BarChart data={stats.data.byDept}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="name" fontSize={12} />
-                    <YAxis allowDecimals={false} fontSize={12} />
-                    <Tooltip />
-                    <Bar dataKey="n" fill="#4F46E5" radius={[6, 6, 0, 0]} name="Users" />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
-
-          <div className="flex items-center justify-between">
-            <h3 className="font-semibold">User Job Profiles ({profiles.data?.length ?? 0})</h3>
-            <button className="btn text-xs" onClick={() => setEditProf({ studentId: students.data?.[0]?._id ?? "", cgpa: 8, backlogs: 0, skillsText: "", phone: "", eligible: true })}>
-              + Add User Profile
-            </button>
-          </div>
-          <DataTable
-            rows={profiles.data ?? []}
-            rowKey={(p: any) => p._id}
-            searchPlaceholder="Search user, roll, or skills…"
-            searchValue={(p: any) => `${p.student?.name ?? ""} ${p.student?.rollNo ?? ""} ${(p.skills ?? []).join(" ")}`}
-            emptyText="No user job profiles added yet"
-            columns={[
-              { key: "student", label: "User", sortValue: (p: any) => p.student?.name ?? "", render: (p: any) => <span><b>{p.student?.name}</b> <span className="text-xs text-slate-500">{p.student?.rollNo}</span></span> },
-              { key: "cgpa", label: "CGPA", sortValue: (p: any) => p.cgpa, render: (p: any) => p.cgpa },
-              { key: "backlogs", label: "Backlogs", render: (p: any) => p.backlogs },
-              { key: "skills", label: "Skills", render: (p: any) => <span className="text-xs">{(p.skills ?? []).join(", ") || "-"}</span> },
-              { key: "eligible", label: "Status", render: (p: any) => <StatusBadge label={p.eligible ? "Eligible" : "Ineligible"} tone={p.eligible ? "success" : "neutral"} /> },
-              {
-                key: "actions",
-                label: "",
-                className: "text-right w-12",
-                render: (p: any) => (
-                  <DropdownMenu
-                    actions={[
-                      { label: "Edit Profile", onClick: () => setEditProf({ ...p, studentId: p.student?._id, skillsText: (p.skills ?? []).join(", ") }) },
-                      { label: "Delete", danger: true, onClick: () => delProf(p._id) },
-                    ]}
-                  />
-                ),
-              },
-            ]}
-          />
         </div>
       )}
 
@@ -847,27 +753,6 @@ export default function Placements() {
           <div className="flex justify-end gap-2">
             <button className="btn-ghost" onClick={() => setEditAnn(null)}>Cancel</button>
             <button className="btn" onClick={saveAnnEdit}>Save</button>
-          </div>
-        </Modal>
-      )}
-
-      {editProf && (
-        <Modal title={editProf._id ? "Edit User Profile" : "Add User Profile"} onClose={() => setEditProf(null)}>
-          {!editProf._id && (
-            <SelectField label="User" value={editProf.studentId} onChange={e => setEditProf({ ...editProf, studentId: e.target.value })}>
-              {students.data?.map((st: any) => <option key={st._id} value={st._id}>{st.name} ({st.rollNo || st.email})</option>)}
-            </SelectField>
-          )}
-          <div className="grid grid-cols-2 gap-2">
-            <FormInput label="CGPA" type="number" step="0.01" value={editProf.cgpa} onChange={e => setEditProf({ ...editProf, cgpa: e.target.value })} />
-            <FormInput label="Backlogs" type="number" value={editProf.backlogs} onChange={e => setEditProf({ ...editProf, backlogs: e.target.value })} />
-          </div>
-          <FormInput label="Phone" value={editProf.phone ?? ""} onChange={e => setEditProf({ ...editProf, phone: e.target.value })} />
-          <FormInput label="Skills (comma separated)" value={editProf.skillsText} onChange={e => setEditProf({ ...editProf, skillsText: e.target.value })} />
-          <ToggleSwitch label="Eligible for Job Drives" checked={!!editProf.eligible} onChange={v => setEditProf({ ...editProf, eligible: v })} />
-          <div className="flex justify-end gap-2">
-            <button className="btn-ghost" onClick={() => setEditProf(null)}>Cancel</button>
-            <button className="btn" onClick={saveProf}>Save Profile</button>
           </div>
         </Modal>
       )}

@@ -3,8 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { ApiError, admins, ah, audit, authenticate, ok, staff, validate } from "../lib/http.js";
-import { requirePermission, requireRole, resolveCollegeScope, tenantQuery, verifyResourceOwnership } from "../lib/authz.js";
-import { Announcement, EmailLog, JobApplication, Notification, PlacementProfile, User, oid } from "../models.js";
+import { requireRole, resolveCollegeScope, tenantQuery, verifyResourceOwnership } from "../lib/authz.js";
+import { Announcement, EmailLog, JobApplication, Notification, User, oid } from "../models.js";
 import { MailAttachment, mailProvider, sendMail } from "../lib/mailer.js";
 import { enqueueMail } from "../lib/queue.js";
 import { emitCollege } from "../lib/sockets.js";
@@ -34,22 +34,6 @@ async function loadMailAttachments(items: z.infer<typeof attachmentSchema>[]): P
 }
 
 r.use(authenticate);
-
-r.get("/profile/me", requirePermission("placement:read"), ah(async (req, res) => {
-  ok(res, await PlacementProfile.findOne({ collegeId: req.user!.collegeId, student: req.user!.id }));
-}));
-
-r.patch("/profile/me", requirePermission("placement:read"), validate(z.object({
-  phone: z.string().optional(),
-  cgpa: z.number().min(0).max(10).optional(),
-  backlogs: z.number().int().min(0).optional(),
-  skills: z.array(z.string()).optional(),
-  github: z.string().url().optional(),
-  linkedin: z.string().url().optional(),
-  resumeKey: z.string().optional(),
-})), ah(async (req, res) => {
-  ok(res, await PlacementProfile.findOneAndUpdate({ collegeId: req.user!.collegeId, student: req.user!.id }, req.body, { new: true }));
-}));
 
 r.get("/announcements", ah(async (req, res) => {
   const q: any = {};
@@ -164,66 +148,6 @@ r.delete("/applications/:id", ah(async (req, res) => {
 
 r.use(requireRole(...admins));
 
-const profileAdminSchema = z.object({
-  collegeId: z.string().optional(),
-  student: z.string(),
-  cgpa: z.number().min(0).max(10),
-  backlogs: z.number().int().min(0).default(0),
-  skills: z.array(z.string()).default([]),
-  phone: z.string().optional(),
-  personalEmail: z.string().email().optional(),
-  github: z.string().url().optional(),
-  linkedin: z.string().url().optional(),
-  eligible: z.boolean().default(true),
-});
-
-r.get("/profiles", ah(async (req, res) => {
-  const q = tenantQuery(req, { collegeId: req.query.collegeId, scopeDeptFor: [] });
-  ok(res, await PlacementProfile.find(q).sort({ createdAt: -1 }).populate("student", "name email rollNo year departmentId"));
-}));
-
-r.post("/profiles", validate(profileAdminSchema), ah(async (req, res) => {
-  const collegeId = resolveCollegeScope(req, req.body.collegeId);
-  const stu = await User.findOne({ _id: req.body.student, ...(collegeId ? { collegeId } : {}), role: "student", deletedAt: { $exists: false } });
-  if (!stu) throw new ApiError(404, "NOT_FOUND", "Student not found in this college");
-  const p = await PlacementProfile.findOneAndUpdate(
-    { student: stu._id },
-    { ...req.body, collegeId: stu.collegeId, departmentId: stu.departmentId },
-    { upsert: true, new: true }
-  ).populate("student", "name email rollNo year departmentId");
-  await audit(req, "placement.profile.create", "PlacementProfile", String(p._id));
-  ok(res, p);
-}));
-
-r.patch("/profiles/:id", validate(profileAdminSchema.partial().omit({ student: true })), ah(async (req, res) => {
-  const existing = await PlacementProfile.findById(req.params.id);
-  verifyResourceOwnership(req.user!, existing, { requireDeptMatch: false });
-  const p = await PlacementProfile.findByIdAndUpdate(req.params.id, req.body, { new: true }).populate("student", "name email rollNo year departmentId");
-  await audit(req, "placement.profile.update", "PlacementProfile", req.params.id, req.body);
-  ok(res, p);
-}));
-
-r.delete("/profiles/:id", ah(async (req, res) => {
-  const existing = await PlacementProfile.findById(req.params.id);
-  verifyResourceOwnership(req.user!, existing, { requireDeptMatch: false });
-  await PlacementProfile.findByIdAndDelete(req.params.id);
-  await audit(req, "placement.profile.delete", "PlacementProfile", req.params.id);
-  ok(res, { ok: true });
-}));
-
-r.get("/stats", ah(async (req, res) => {
-  const cid = resolveCollegeScope(req, req.query.collegeId);
-  const colMatch = cid ? { collegeId: oid(cid) } : {};
-  const [total, byDept, byYear, stuTotal, eligible] = await Promise.all([
-    PlacementProfile.countDocuments(colMatch),
-    PlacementProfile.aggregate([{ $match: colMatch }, { $lookup: { from: "users", localField: "student", foreignField: "_id", as: "u" } }, { $unwind: "$u" }, { $group: { _id: "$u.departmentId", n: { $sum: 1 } } }, { $lookup: { from: "departments", localField: "_id", foreignField: "_id", as: "d" } }, { $project: { name: { $ifNull: [{ $arrayElemAt: ["$d.name", 0] }, "Unassigned"] }, n: 1 } }]),
-    PlacementProfile.aggregate([{ $match: colMatch }, { $lookup: { from: "users", localField: "student", foreignField: "_id", as: "u" } }, { $unwind: "$u" }, { $group: { _id: "$u.year", n: { $sum: 1 } } }]),
-    User.countDocuments({ ...colMatch, role: "student", deletedAt: { $exists: false } }),
-    PlacementProfile.countDocuments({ ...colMatch, eligible: true }),
-  ]);
-  ok(res, { total, byDept, byYear, notRegistered: Math.max(0, stuTotal - total), eligible });
-}));
-
 // ---------- mail configuration & delivery logs ----------
 r.get("/mail/config", ah(async (_req, res) => {
   const provider = mailProvider();
@@ -261,14 +185,10 @@ const annSchema = z.object({
   years: z.array(z.number()).default([]),
   studentIds: z.array(z.string()).default([]),
   attachments: z.array(attachmentSchema).default([]),
-  eligibleOnly: z.boolean().default(false),
 });
 
 async function audience(opts: {
   collegeId?: string;
-  eligibleOnly?: boolean;
-  minCgpa?: number;
-  maxBacklogs?: number;
   departments?: string[];
   years?: number[];
   studentIds?: string[];
@@ -278,15 +198,6 @@ async function audience(opts: {
   if (opts.studentIds?.length) uq._id = { $in: opts.studentIds };
   if (opts.departments?.length) uq.departmentId = { $in: opts.departments };
   if (opts.years?.length) uq.year = { $in: opts.years };
-
-  if (opts.eligibleOnly) {
-    const pq: any = { eligible: true };
-    if (opts.collegeId) pq.collegeId = opts.collegeId;
-    if (opts.minCgpa != null) pq.cgpa = { $gte: opts.minCgpa };
-    if (opts.maxBacklogs != null) pq.backlogs = { $lte: opts.maxBacklogs };
-    const ids = (await PlacementProfile.find(pq).select("student")).map(p => p.student);
-    uq._id = opts.studentIds?.length ? { $in: ids.filter(id => opts.studentIds!.includes(String(id))) } : { $in: ids };
-  }
   return User.find(uq).select("name email rollNo collegeId");
 }
 
@@ -332,7 +243,6 @@ const mailSchema = z.object({
   collegeId: z.string().optional(),
   subject: z.string().min(2),
   message: z.string().min(2),
-  eligibleOnly: z.boolean().default(false),
   studentIds: z.array(z.string()).default([]),
   attachments: z.array(attachmentSchema).default([]),
 });
@@ -342,7 +252,7 @@ r.post("/mail/preview", validate(mailSchema), ah(async (req, res) => {
     ? (req.body.collegeId ? resolveCollegeScope(req, req.body.collegeId) : undefined)
     : resolveCollegeScope(req, req.body.collegeId);
   if (!collegeId && req.user!.role !== "super_admin") throw new ApiError(400, "COLLEGE_REQUIRED", "collegeId is required");
-  const users = await audience({ collegeId, eligibleOnly: req.body.eligibleOnly, studentIds: req.body.studentIds });
+  const users = await audience({ collegeId, studentIds: req.body.studentIds });
   ok(res, { recipients: users.length, sample: users.slice(0, 8), provider: mailProvider() });
 }));
 
@@ -352,7 +262,7 @@ r.post("/mail/send", validate(mailSchema), ah(async (req, res) => {
     : resolveCollegeScope(req, req.body.collegeId);
   if (!collegeId && req.user!.role !== "super_admin") throw new ApiError(400, "COLLEGE_REQUIRED", "collegeId is required");
 
-  const users = await audience({ collegeId, eligibleOnly: req.body.eligibleOnly, studentIds: req.body.studentIds });
+  const users = await audience({ collegeId, studentIds: req.body.studentIds });
   if (!users.length) throw new ApiError(400, "NO_RECIPIENTS", "No matching active candidates found for the selected scope");
 
   const attFiles = await loadMailAttachments(req.body.attachments);

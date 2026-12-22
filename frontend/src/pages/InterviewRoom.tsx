@@ -43,7 +43,6 @@ export default function InterviewRoom() {
   const [panelTab, setPanelTab] = useState<"profile" | "eval">("profile");
   const [checkedQs, setCheckedQs] = useState<Record<number, boolean>>({});
   const [confirmEnd, setConfirmEnd] = useState(false);
-  const [candProfile, setCandProfile] = useState<any>(null);
 
   const [feedback, setFeedback] = useState("");
   const [rating, setRating] = useState(4);
@@ -83,12 +82,6 @@ export default function InterviewRoom() {
         setDone("terminated");
       } else if (res.interview?.status === "completed") {
         setDone("completed");
-      }
-      if (res.role === "interviewer" && res.interview?.candidate?._id) {
-        get("/placements/profiles").then((list: any[]) => {
-          const match = list.find(p => String(p.student?._id ?? p.student) === String(res.interview.candidate._id));
-          if (match) setCandProfile(match);
-        }).catch(() => {});
       }
     } catch (e: any) {
       setErr(e.message);
@@ -529,18 +522,6 @@ export default function InterviewRoom() {
                     <div className="text-zinc-400">ID / Roll: <b className="text-zinc-200">{iv.candidate?.rollNo || "-"}</b></div>
                     <div className="text-zinc-400">Email: <b className="text-zinc-200">{iv.candidate?.email}</b></div>
                     {iv.description && <div className="pt-1 text-zinc-300">Notes: {iv.description}</div>}
-                    {candProfile && (
-                      <div className="mt-2 space-y-1 border-t border-zinc-800 pt-2">
-                        <div className="font-medium text-indigo-400">Academic &amp; Resume Summary</div>
-                        <div className="text-zinc-400">CGPA: <b className="text-zinc-200">{candProfile.cgpa ?? "-"}</b> · Backlogs: <b className="text-zinc-200">{candProfile.backlogs ?? 0}</b></div>
-                        {candProfile.skills?.length > 0 && <div className="text-zinc-400">Skills: <span className="text-zinc-200">{candProfile.skills.join(", ")}</span></div>}
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          {candProfile.github && <a href={candProfile.github} target="_blank" rel="noreferrer" className="text-indigo-400 underline">GitHub</a>}
-                          {candProfile.linkedin && <a href={candProfile.linkedin} target="_blank" rel="noreferrer" className="text-indigo-400 underline">LinkedIn</a>}
-                          {candProfile.resumeKey && <a href={candProfile.resumeKey} target="_blank" rel="noreferrer" className="text-indigo-400 underline">Resume</a>}
-                        </div>
-                      </div>
-                    )}
                   </div>
 
                   <div className="space-y-2">

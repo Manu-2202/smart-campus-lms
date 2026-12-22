@@ -67,6 +67,44 @@ r.put("/questions/:id", requireRole(...staff), validate(qSchema), ah(async (req,
   ok(res, q);
 }));
 
+r.patch("/questions/allocate-marks", requireRole(...staff), validate(z.object({
+  questionIds: z.array(z.string().min(1)).min(1),
+  totalMarks: z.number().positive(),
+})), ah(async (req, res) => {
+  const uniqueIds = [...new Set(req.body.questionIds as string[])];
+  if (uniqueIds.some(id => !mongoose.isValidObjectId(id))) throw new ApiError(400, "INVALID_QUESTION_ID", "Invalid question identifier");
+  const docs = await Question.find({ _id: { $in: uniqueIds } });
+  if (docs.length !== uniqueIds.length) throw new ApiError(404, "NOT_FOUND", "One or more questions not found");
+  for (const doc of docs) verifyResourceOwnership(req.user!, doc);
+
+  const targetTotal = Number(req.body.totalMarks);
+  const n = uniqueIds.length;
+  const marksById: Record<string, number> = {};
+  if (Number.isInteger(targetTotal) && targetTotal >= n) {
+    const base = Math.floor(targetTotal / n);
+    const rem = targetTotal % n;
+    uniqueIds.forEach((id, idx) => { marksById[id] = base + (idx < rem ? 1 : 0); });
+  } else {
+    const totalUnits = Math.round(targetTotal * 100);
+    const base = Math.floor(totalUnits / n);
+    const rem = totalUnits % n;
+    uniqueIds.forEach((id, idx) => {
+      marksById[id] = Math.max(0.01, Number(((base + (idx < rem ? 1 : 0)) / 100).toFixed(2)));
+    });
+  }
+
+  await Promise.all(uniqueIds.map(id => Question.updateOne({ _id: id }, { $set: { marks: marksById[id] } })));
+  const linked = await Exam.find({ questions: { $in: uniqueIds }, deletedAt: { $exists: false } }).select("_id questions");
+  for (const ex of linked) {
+    const eqs = await Question.find({ _id: { $in: ex.questions } }).select("_id marks");
+    const mMap = new Map(eqs.map(x => [String(x._id), x.marks || 0]));
+    const examTotal = ex.questions.reduce((s, id) => s + (mMap.get(String(id)) ?? 0), 0);
+    await Exam.updateOne({ _id: ex._id }, { $set: { totalMarks: Number(examTotal.toFixed(2)) } });
+  }
+  await audit(req, "question.allocate_marks", "Question", uniqueIds.join(","), { totalMarks: targetTotal, count: n });
+  ok(res, { totalMarks: targetTotal, marksById });
+}));
+
 r.patch("/questions/:id/marks", requireRole(...staff), validate(z.object({ marks: z.number().positive() })), ah(async (req, res) => {
   const existing = await Question.findById(req.params.id);
   verifyResourceOwnership(req.user!, existing);
@@ -236,6 +274,61 @@ r.get("/", requireRole(...staff), ah(async (req, res) => {
     Exam.countDocuments(q),
   ]);
   ok(res, items, { page, pageSize, total });
+}));
+
+r.get("/previous-papers", requireRole(...staff), ah(async (req, res) => {
+  const q: any = req.user!.role === "super_admin"
+    ? { deletedAt: { $exists: false }, "questions.0": { $exists: true } }
+    : { ...tenantQuery(req, { collegeId: req.query.collegeId, departmentId: req.query.departmentId }), deletedAt: { $exists: false }, "questions.0": { $exists: true } };
+  const items = await Exam.find(q)
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .select("title collegeId totalMarks durationMin questions createdAt")
+    .populate("collegeId", "name code");
+  ok(res, items);
+}));
+
+r.post("/import-questions", requireRole(...staff), validate(z.object({
+  sourceExamId: z.string().min(1),
+  targetCollegeId: z.string().optional(),
+})), ah(async (req, res) => {
+  const targetCollegeId = resolveCollegeScope(req, req.body.targetCollegeId);
+  if (!targetCollegeId) throw new ApiError(400, "COLLEGE_REQUIRED", "targetCollegeId is required");
+  const sourceExam = await Exam.findOne({ _id: req.body.sourceExamId, deletedAt: { $exists: false } }).populate("questions");
+  verifyResourceOwnership(req.user!, sourceExam);
+
+  const srcQuestions = (sourceExam!.questions ?? []) as any[];
+  const questionIds: string[] = [];
+  let clonedCount = 0;
+  for (const srcQ of srcQuestions) {
+    if (!srcQ) continue;
+    if (String(srcQ.collegeId) === String(targetCollegeId)) {
+      questionIds.push(String(srcQ._id));
+    } else {
+      const cloned = await Question.create({
+        collegeId: targetCollegeId,
+        departmentId: req.user!.role === "hod" || req.user!.role === "faculty" ? req.user!.departmentId : srcQ.departmentId,
+        bank: srcQ.bank,
+        subjectId: srcQ.subjectId,
+        topic: srcQ.topic,
+        type: srcQ.type,
+        text: srcQ.text,
+        imageKey: srcQ.imageKey,
+        options: (srcQ.options ?? []).map((o: any) => ({ id: o.id, text: o.text, isCorrect: o.isCorrect })),
+        answers: [...(srcQ.answers ?? [])],
+        marks: srcQ.marks || 1,
+        difficulty: srcQ.difficulty || "medium",
+        testCases: (srcQ.testCases ?? []).map((t: any) => ({ input: t.input, expected: t.expected, hidden: t.hidden, weight: t.weight })),
+        starterCode: srcQ.starterCode,
+        published: !!srcQ.published,
+        createdBy: req.user!.id,
+      });
+      questionIds.push(String(cloned._id));
+      clonedCount++;
+    }
+  }
+  await audit(req, "exam.import_questions", "Exam", req.body.sourceExamId, { targetCollegeId, count: questionIds.length, clonedCount });
+  ok(res, { questionIds, clonedCount });
 }));
 
 // Full question paper view for authorized staff only (includes testCases and starterCode)

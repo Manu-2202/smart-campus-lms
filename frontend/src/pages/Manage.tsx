@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Check, ChevronLeft, ChevronRight, Download, FileSpreadsheet,
-  Lock, Plus, ShieldCheck, Upload,
+  Lock, Plus, Search, ShieldCheck, Upload,
 } from "lucide-react";
 import { get, send } from "../lib/api";
 import { isDeptLeader, isSuperAdmin, useAuth } from "../lib/auth";
@@ -55,8 +55,8 @@ function MarksCell({ q, onErr }: { q: any; onErr: (msg: string) => void }) {
   return (
     <input
       type="number"
-      min={1}
-      step={1}
+      min={0.01}
+      step="any"
       className="input !py-1 !px-2 w-20 text-xs text-center"
       value={val}
       onChange={e => {
@@ -96,12 +96,13 @@ function ExamWizardSection({
   const toast = useToast();
   const { confirm } = useConfirm();
 
-  const qs = useQuery({ queryKey: ["qbank", collegeId], queryFn: () => get("/examinations/questions", { collegeId, pageSize: 200 }) });
-  const { data: exams = [], isLoading } = useQuery({ queryKey: ["exams", true, collegeId], queryFn: () => get("/examinations", { collegeId, pageSize: 100 }) });
+  const qs = useQuery({ queryKey: ["qbank", collegeId], queryFn: () => get("/examinations/questions", { collegeId, pageSize: 500 }) });
+  const { data: exams = [], isLoading } = useQuery({ queryKey: ["exams", true, collegeId], queryFn: () => get("/examinations", { collegeId, pageSize: 200 }) });
+  const prevPapers = useQuery({ queryKey: ["prev-papers", collegeId], queryFn: () => get("/examinations/previous-papers", { collegeId }) });
 
   const blank = {
     title: "", description: "", startTime: "", endTime: "", durationMin: 60,
-    passMarks: 0, negativeMarking: 0, maxAttempts: 1, year: "",
+    totalMarks: 100, passMarks: 0, negativeMarking: 0, maxAttempts: 1, year: "",
     shuffleQuestions: false, questions: [] as string[], eligibleStudents: [] as string[],
     policy: { requireCamera: true, requireMic: true, tabSwitchTerminateAt: 3 }, published: true,
   };
@@ -113,7 +114,9 @@ function ExamWizardSection({
   const [inlineQ, setInlineQ] = useState(false);
   const [paperMode, setPaperMode] = useState<"new" | "previous">("new");
   const [qTypeFilter, setQTypeFilter] = useState("");
+  const [qSearch, setQSearch] = useState("");
   const [newAddedIds, setNewAddedIds] = useState<string[]>([]);
+  const [allocating, setAllocating] = useState(false);
   const [f, setF] = useState<any>(blank);
   const [saving, setSaving] = useState(false);
 
@@ -126,8 +129,44 @@ function ExamWizardSection({
   const newOnlyUnselected = bank.filter((q: any) => !selectedSet.has(q._id) && newAddedIds.includes(q._id));
   const unselectedQs = bank.filter((q: any) => !selectedSet.has(q._id));
   const rawOrdered = paperMode === "previous" ? [...selectedQs, ...unselectedQs] : [...selectedQs, ...newOnlyUnselected];
-  const orderedList = qTypeFilter ? rawOrdered.filter((q: any) => selectedSet.has(q._id) || q.type === qTypeFilter) : rawOrdered;
-  const totalSelectedMarks = selectedQs.reduce((sum: number, q: any) => sum + Number(q.marks || 0), 0);
+  const qSearchLower = qSearch.trim().toLowerCase();
+  const orderedList = rawOrdered.filter((q: any) => {
+    const typeOk = !qTypeFilter || selectedSet.has(q._id) || q.type === qTypeFilter;
+    const textOk = !qSearchLower || `${q.text ?? ""} ${q.type ?? ""} ${q.topic ?? ""} ${q.difficulty ?? ""}`.toLowerCase().includes(qSearchLower);
+    return typeOk && textOk;
+  });
+  const totalSelectedMarks = Number(selectedQs.reduce((sum: number, q: any) => sum + Number(q.marks || 0), 0).toFixed(2));
+  const targetTotalMarks = Number(f.totalMarks || 0);
+
+  const allocateMarksToQuestions = async (questionIds: string[], totalMarks: number, silent = false) => {
+    const unique = [...new Set(questionIds)];
+    if (!unique.length || !Number.isFinite(totalMarks) || totalMarks <= 0) return;
+    setAllocating(true);
+    try {
+      const res = await send("/examinations/questions/allocate-marks", { questionIds: unique, totalMarks }, "PATCH");
+      const marksById = res?.marksById ?? {};
+      qc.setQueryData(["qbank", collegeId], (old: any) =>
+        Array.isArray(old) ? old.map((q: any) => (marksById[q._id] != null ? { ...q, marks: marksById[q._id] } : q)) : old,
+      );
+      qc.invalidateQueries({ queryKey: ["qbank"] });
+      qc.invalidateQueries({ queryKey: ["exams"] });
+      qc.invalidateQueries({ queryKey: ["exam-paper"] });
+      if (!silent) toast.success("Marks allocated", `Distributed ${totalMarks} marks across ${unique.length} question(s).`);
+    } catch (e: any) {
+      toast.error("Mark allocation failed", e?.message || "Could not allocate marks");
+    } finally {
+      setAllocating(false);
+    }
+  };
+
+  const applySelectedQuestions = async (nextIds: string[], customTarget?: number) => {
+    const unique = [...new Set(nextIds)];
+    setF((p: any) => ({ ...p, questions: unique }));
+    const target = customTarget ?? Number(f.totalMarks || 0);
+    if (unique.length > 0 && Number.isFinite(target) && target > 0) {
+      await allocateMarksToQuestions(unique, target, true);
+    }
+  };
 
   const loadEdit = (ex: any) => {
     setEditId(ex._id);
@@ -135,7 +174,7 @@ function ExamWizardSection({
     setNewAddedIds([]);
     setF({
       title: ex.title, description: ex.description ?? "", startTime: toLocalInput(ex.startTime), endTime: toLocalInput(ex.endTime),
-      durationMin: ex.durationMin, passMarks: ex.passMarks ?? 0, negativeMarking: ex.negativeMarking ?? 0,
+      durationMin: ex.durationMin, totalMarks: ex.totalMarks || 100, passMarks: ex.passMarks ?? 0, negativeMarking: ex.negativeMarking ?? 0,
       maxAttempts: ex.maxAttempts ?? 1, year: ex.year ?? "", shuffleQuestions: !!ex.shuffleQuestions,
       questions: ex.questions ?? [], eligibleStudents: (ex.eligibleStudents ?? []).map((u: any) => typeof u === "string" ? u : u._id),
       policy: { requireCamera: ex.policy?.requireCamera ?? true, requireMic: ex.policy?.requireMic ?? true, tabSwitchTerminateAt: ex.policy?.tabSwitchTerminateAt ?? 3 },
@@ -161,17 +200,25 @@ function ExamWizardSection({
       toast.warning("Invalid schedule", "End time must be after Start time.");
       return false;
     }
+    if (!Number(f.totalMarks) || Number(f.totalMarks) <= 0) {
+      toast.warning("Total Marks required", "Enter a valid positive Total Marks target.");
+      return false;
+    }
     return true;
   };
 
   const save = async (publishFlag?: boolean) => {
     if (!validateStep1()) { setStep(1); return; }
-    if (f.questions.length > 0 && Number(f.passMarks || 0) > totalSelectedMarks) {
-      toast.warning("Invalid pass marks", `Pass marks (${f.passMarks}) cannot exceed total marks (${totalSelectedMarks}).`);
+    const finalTotalTarget = f.questions.length > 0 && targetTotalMarks > 0 ? targetTotalMarks : totalSelectedMarks;
+    if (f.questions.length > 0 && Number(f.passMarks || 0) > finalTotalTarget) {
+      toast.warning("Invalid pass marks", `Pass marks (${f.passMarks}) cannot exceed total marks (${finalTotalTarget}).`);
       return;
     }
     setSaving(true);
     try {
+      if (f.questions.length > 0 && targetTotalMarks > 0 && Math.abs(totalSelectedMarks - targetTotalMarks) > 0.01) {
+        await allocateMarksToQuestions(f.questions, targetTotalMarks, true);
+      }
       const payload = {
         collegeId: collegeId || me?.collegeId,
         title: f.title.trim(),
@@ -179,7 +226,7 @@ function ExamWizardSection({
         startTime: new Date(f.startTime).toISOString(),
         endTime: new Date(f.endTime).toISOString(),
         durationMin: Number(f.durationMin),
-        totalMarks: totalSelectedMarks,
+        totalMarks: finalTotalTarget,
         passMarks: Number(f.passMarks || 0),
         negativeMarking: Number(f.negativeMarking || 0),
         maxAttempts: Number(f.maxAttempts || 1),
@@ -195,6 +242,7 @@ function ExamWizardSection({
       resetWizard();
       setView("list");
       qc.invalidateQueries({ queryKey: ["exams"] });
+      qc.invalidateQueries({ queryKey: ["prev-papers"] });
       qc.invalidateQueries({ queryKey: ["exam-list"] });
       onDone?.();
     } catch (e: any) {
@@ -367,6 +415,7 @@ function ExamWizardSection({
               <FormInput label="Window Start *" type="datetime-local" value={f.startTime} onChange={e => setF((p: any) => ({ ...p, startTime: e.target.value }))} />
               <FormInput label="Window End *" type="datetime-local" value={f.endTime} onChange={e => setF((p: any) => ({ ...p, endTime: e.target.value }))} />
               <FormInput label="Duration (minutes) *" type="number" min={5} value={f.durationMin} onChange={e => setF((p: any) => ({ ...p, durationMin: e.target.value }))} />
+              <FormInput label="Total Marks *" type="number" min={1} value={f.totalMarks} onChange={e => setF((p: any) => ({ ...p, totalMarks: e.target.value }))} />
               <FormInput label="Pass Marks" type="number" min={0} value={f.passMarks} onChange={e => setF((p: any) => ({ ...p, passMarks: e.target.value }))} />
               <FormInput label="Negative Marking (0–1)" type="number" step="0.05" min={0} max={1} value={f.negativeMarking} onChange={e => setF((p: any) => ({ ...p, negativeMarking: e.target.value }))} />
               <FormInput label="Max Attempts" type="number" min={1} value={f.maxAttempts} onChange={e => setF((p: any) => ({ ...p, maxAttempts: e.target.value }))} />
@@ -380,6 +429,15 @@ function ExamWizardSection({
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" className={paperMode === "new" ? "btn !py-1.5 text-xs" : "btn-ghost !py-1.5 text-xs"} onClick={() => setPaperMode("new")}>New Paper</button>
                 <button type="button" className={paperMode === "previous" ? "btn !py-1.5 text-xs" : "btn-ghost !py-1.5 text-xs"} onClick={() => setPaperMode("previous")}>Previous Paper Bank</button>
+                <div className="relative">
+                  <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    className="input !w-48 !py-1.5 !pl-7 text-xs"
+                    placeholder="Search questions…"
+                    value={qSearch}
+                    onChange={e => setQSearch(e.target.value)}
+                  />
+                </div>
                 <select className="input !w-36 !py-1.5 text-xs" value={qTypeFilter} onChange={e => setQTypeFilter(e.target.value)}>
                   <option value="">All Question Types</option>
                   <option value="mcq">MCQ</option>
@@ -389,40 +447,74 @@ function ExamWizardSection({
                   <option value="truefalse">True / False</option>
                 </select>
               </div>
-              <div className="flex items-center gap-2">
-                <StatusBadge label={`${f.questions.length} selected · ${totalSelectedMarks} marks`} tone="indigo" />
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge
+                  label={`${f.questions.length} Qs · ${totalSelectedMarks} / ${targetTotalMarks || totalSelectedMarks} marks`}
+                  tone={targetTotalMarks > 0 && f.questions.length > 0 && Math.abs(totalSelectedMarks - targetTotalMarks) > 0.01 ? "warning" : "indigo"}
+                />
+                {f.questions.length > 0 && targetTotalMarks > 0 && (
+                  <button
+                    type="button"
+                    disabled={allocating}
+                    className="btn-ghost !py-1.5 text-xs"
+                    onClick={() => allocateMarksToQuestions(f.questions, targetTotalMarks)}
+                  >
+                    {allocating ? "Allocating…" : `Equalize (${targetTotalMarks})`}
+                  </button>
+                )}
                 <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => setInlineQ(v => !v)}>
                   {inlineQ ? "Hide Form" : "+ Add New Question"}
                 </button>
               </div>
             </div>
 
-            {paperMode === "previous" && exams.length > 0 && (
-              <select
-                className="input text-xs"
-                defaultValue=""
-                onChange={e => {
-                  const ex = exams.find((x: any) => x._id === e.target.value);
-                  if (ex) setF((p: any) => ({ ...p, questions: [...new Set([...(p.questions ?? []), ...(ex.questions ?? [])])] }));
-                  e.target.value = "";
-                }}
-              >
-                <option value="">Import questions from an existing examination…</option>
-                {exams.filter((ex: any) => (ex.questions?.length ?? 0) > 0 && ex._id !== editId).map((ex: any) => (
-                  <option key={ex._id} value={ex._id}>{ex.title} ({ex.questions.length} questions)</option>
-                ))}
-              </select>
+            {paperMode === "previous" && (
+              <div className="space-y-1.5">
+                {!(prevPapers.data ?? []).filter((ex: any) => ex._id !== editId).length ? (
+                  <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
+                    {prevPapers.isLoading ? "Loading previous papers…" : "No previous question papers found yet. Switch to \"New Paper\" to create your first questions."}
+                  </div>
+                ) : (
+                  <select
+                    className="input text-xs"
+                    defaultValue=""
+                    onChange={async e => {
+                      const sourceId = e.target.value;
+                      e.target.value = "";
+                      if (!sourceId) return;
+                      try {
+                        const res = await send("/examinations/import-questions", { sourceExamId: sourceId, targetCollegeId: collegeId || me?.collegeId });
+                        const importedIds = (res?.questionIds ?? []) as string[];
+                        const nextIds = [...new Set([...(f.questions ?? []), ...importedIds])];
+                        await qc.invalidateQueries({ queryKey: ["qbank", collegeId] });
+                        await applySelectedQuestions(nextIds);
+                        toast.success("Previous paper imported", `${importedIds.length} question(s) loaded and marks balanced to ${targetTotalMarks}.`);
+                      } catch (err: any) {
+                        toast.error("Import failed", err?.message || "Could not import previous paper");
+                      }
+                    }}
+                  >
+                    <option value="">Select a previous question paper to import ({(prevPapers.data ?? []).filter((ex: any) => ex._id !== editId).length} available)…</option>
+                    {(prevPapers.data ?? []).filter((ex: any) => ex._id !== editId).map((ex: any) => (
+                      <option key={ex._id} value={ex._id}>
+                        {ex.collegeId?.code ? `[${ex.collegeId.code}] ` : ""}{ex.title} ({ex.questions?.length ?? 0} questions · {ex.totalMarks ?? 0} marks)
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
             )}
 
             {inlineQ && (
               <div className="rounded-2xl border border-indigo-200/70 bg-indigo-50/30 p-4 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <QuestionForm
                   collegeId={collegeId}
-                  onSaved={q => {
+                  onSaved={async q => {
                     setNewAddedIds(ids => [...new Set([...ids, q._id])]);
-                    setF((p: any) => ({ ...p, questions: [...new Set([...p.questions, q._id])] }));
+                    const nextIds = [...new Set([...(f.questions ?? []), q._id])];
                     setInlineQ(false);
-                    toast.success("Question created & added to paper");
+                    await applySelectedQuestions(nextIds);
+                    toast.success("Question added & marks balanced", `Total marks allocated across ${nextIds.length} question(s) = ${targetTotalMarks}.`);
                   }}
                   onCancel={() => setInlineQ(false)}
                 />
@@ -432,7 +524,7 @@ function ExamWizardSection({
             <div className="max-h-72 overflow-auto rounded-2xl border border-slate-200/80 text-xs dark:border-slate-800">
               {!orderedList.length ? (
                 <div className="p-6 text-center text-slate-500">
-                  {paperMode === "new" ? "Click \"+ Add New Question\" above or switch to Previous Paper Bank." : "No questions match the selected filter."}
+                  {paperMode === "new" ? "Click \"+ Add New Question\" above or switch to Previous Paper Bank." : "No questions match your search/filter. Select a previous paper above to import questions."}
                 </div>
               ) : (
                 <table className="w-full">
@@ -449,7 +541,12 @@ function ExamWizardSection({
                             <input
                               type="checkbox"
                               checked={selected}
-                              onChange={e => setF((p: any) => ({ ...p, questions: e.target.checked ? [...p.questions, q._id] : p.questions.filter((x: string) => x !== q._id) }))}
+                              onChange={e => {
+                                const nextIds = e.target.checked
+                                  ? [...f.questions, q._id]
+                                  : f.questions.filter((x: string) => x !== q._id);
+                                applySelectedQuestions(nextIds);
+                              }}
                             />
                           </td>
                           <td className="p-2.5 whitespace-nowrap">
@@ -555,8 +652,13 @@ function ExamWizardSection({
               <button
                 type="button"
                 className="btn"
-                onClick={() => {
-                  if (step === 1 && !validateStep1()) return;
+                onClick={async () => {
+                  if (step === 1) {
+                    if (!validateStep1()) return;
+                    if (f.questions.length > 0 && targetTotalMarks > 0 && Math.abs(totalSelectedMarks - targetTotalMarks) > 0.01) {
+                      await allocateMarksToQuestions(f.questions, targetTotalMarks, true);
+                    }
+                  }
                   setStep(s => Math.min(4, s + 1));
                 }}
               >
@@ -864,6 +966,7 @@ export default function Manage() {
     ...(leader ? [{ id: "users", label: "Add Users" }] : []),
   ];
   const requestedTab = sp.get("tab");
+  const initialView = sp.get("view") === "list" ? "list" : "wizard";
   const tab = tabs.some(t => t.id === requestedTab) ? requestedTab! : "create";
   const setTab = (next: string) => setSp({ tab: next });
 
@@ -888,7 +991,7 @@ export default function Manage() {
         </div>
       }
     >
-      {tab === "create" && <ExamWizardSection collegeId={activeCol} initialMode="wizard" onDone={() => setTab("create")} />}
+      {tab === "create" && <ExamWizardSection collegeId={activeCol} initialMode={initialView} onDone={() => setTab("create")} />}
       {tab === "users" && leader && <UserSection collegeId={activeCol} />}
     </Page>
   );

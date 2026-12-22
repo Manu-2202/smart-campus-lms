@@ -6,7 +6,7 @@ import {
   Menu, Moon, Search, Settings, Sun, X,
 } from "lucide-react";
 import { get } from "../lib/api";
-import { isStaff, useAuth } from "../lib/auth";
+import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
 
 function getBreadcrumbs(pathname: string, search: string): string[] {
   const sp = new URLSearchParams(search);
@@ -43,9 +43,11 @@ export function Header({
   const nav = useNavigate();
   const loc = useLocation();
   const staff = isStaff(me?.role);
+  const sa = isSuperAdmin(me?.role);
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [cmdIdx, setCmdIdx] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
@@ -60,8 +62,13 @@ export function Header({
     queryFn: () => get(staff ? "/admin/notifications" : "/admin/dashboard"),
     enabled: !!me,
   });
-  const exams = useQuery({ queryKey: ["cmd-exams"], queryFn: () => get("/examinations", { pageSize: 30 }), enabled: !!me && staff && cmdOpen });
+  const exams = useQuery({ queryKey: ["cmd-exams"], queryFn: () => get("/examinations", { pageSize: 100 }), enabled: !!me && staff && cmdOpen });
   const interviews = useQuery({ queryKey: ["cmd-ivs"], queryFn: () => get("/interviews"), enabled: !!me && cmdOpen });
+  const classes = useQuery({ queryKey: ["cmd-classes"], queryFn: () => get("/videos"), enabled: !!me && cmdOpen });
+  const assignments = useQuery({ queryKey: ["cmd-assignments"], queryFn: () => get("/academics/assignments"), enabled: !!me && cmdOpen });
+  const onlineClasses = useQuery({ queryKey: ["cmd-online-classes"], queryFn: () => get("/online-classes"), enabled: !!me && cmdOpen });
+  const users = useQuery({ queryKey: ["cmd-users"], queryFn: () => get("/admin/users", { pageSize: 100 }), enabled: !!me && staff && cmdOpen });
+  const colleges = useQuery({ queryKey: ["cmd-colleges"], queryFn: () => get("/colleges"), enabled: !!me && sa && cmdOpen });
 
   const noteItems = staff ? (Array.isArray(notes.data) ? notes.data : []) : (notes.data?.notifications ?? []);
 
@@ -82,8 +89,13 @@ export function Header({
   }, []);
 
   useEffect(() => {
-    if (cmdOpen) setTimeout(() => searchInputRef.current?.focus(), 40);
+    if (cmdOpen) {
+      setCmdIdx(0);
+      setTimeout(() => searchInputRef.current?.focus(), 40);
+    }
   }, [cmdOpen]);
+
+  useEffect(() => { setCmdIdx(0); }, [cmdQuery]);
 
   useEffect(() => {
     const onDoc = (e: MouseEvent) => {
@@ -121,12 +133,17 @@ export function Header({
           { label: "My Results", group: "Assessments", to: "/results" },
           { label: "Settings", group: "System", to: "/profile" },
         ];
-    const exItems = (exams.data ?? []).map((e: any) => ({ label: e.title, group: "Examination", to: "/manage?tab=exams" }));
-    const ivItems = (interviews.data ?? []).map((i: any) => ({ label: `${i.title} (${i.candidate?.name ?? ""})`, group: "Interview", to: `/interviews` }));
-    const all = [...staticPages, ...exItems, ...ivItems];
+    const exItems = (exams.data ?? []).map((e: any) => ({ label: e.title, sub: `${e.totalMarks ?? 0} marks`, group: "Examination", to: "/manage?tab=create&view=list" }));
+    const ivItems = (interviews.data ?? []).map((i: any) => ({ label: `${i.title}${i.candidate?.name ? ` (${i.candidate.name})` : ""}`, sub: i.status, group: "Interview", to: "/interviews" }));
+    const ocItems = (onlineClasses.data ?? []).map((c: any) => ({ label: c.title, sub: c.collegeId?.name ?? "", group: "Online Class", to: "/online-classes" }));
+    const clsItems = (classes.data ?? []).map((v: any) => ({ label: v.title, sub: v.unit ?? "", group: "Classes & PDF", to: "/videos" }));
+    const asgItems = (assignments.data ?? []).map((a: any) => ({ label: a.title, sub: "", group: "Assignment", to: "/assignments" }));
+    const colItems = (colleges.data ?? []).map((c: any) => ({ label: `${c.name}${c.code ? ` (${c.code})` : ""}`, sub: c.contactEmail ?? "", group: "Tutor", to: "/colleges" }));
+    const usrItems = (users.data ?? []).map((u: any) => ({ label: u.name, sub: `${u.email} · ${u.collegeId?.name ?? ""}`, group: u.role === "college_admin" ? "Tutor Admin" : "User", to: "/manage?tab=users" }));
+    const all: Array<{ label: string; group: string; to: string; sub?: string }> = [...staticPages, ...colItems, ...exItems, ...ivItems, ...ocItems, ...clsItems, ...asgItems, ...usrItems];
     const q = cmdQuery.trim().toLowerCase();
-    return q ? all.filter(x => x.label.toLowerCase().includes(q) || x.group.toLowerCase().includes(q)).slice(0, 10) : all.slice(0, 8);
-  }, [staff, cmdQuery, exams.data, interviews.data]);
+    return q ? all.filter(x => `${x.label} ${x.sub ?? ""} ${x.group}`.toLowerCase().includes(q)).slice(0, 14) : all.slice(0, 10);
+  }, [staff, cmdQuery, exams.data, interviews.data, onlineClasses.data, classes.data, assignments.data, colleges.data, users.data]);
 
   if (!me) return null;
   const crumbs = getBreadcrumbs(loc.pathname, loc.search);
@@ -280,9 +297,19 @@ export function Header({
               <input
                 ref={searchInputRef}
                 className="flex-1 bg-transparent text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-white"
-                placeholder="Jump to page, examination, or interview…"
+                placeholder="Search pages, tutors, exams, interviews, classes, or users…"
                 value={cmdQuery}
                 onChange={e => setCmdQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === "ArrowDown") { e.preventDefault(); setCmdIdx(i => cmdResults.length ? (i + 1) % cmdResults.length : 0); }
+                  else if (e.key === "ArrowUp") { e.preventDefault(); setCmdIdx(i => cmdResults.length ? (i - 1 + cmdResults.length) % cmdResults.length : 0); }
+                  else if (e.key === "Enter" && cmdResults.length) {
+                    e.preventDefault();
+                    const picked = cmdResults[cmdIdx] ?? cmdResults[0];
+                    setCmdOpen(false);
+                    nav(picked.to);
+                  }
+                }}
               />
               <button type="button" onClick={() => setCmdOpen(false)} className="text-zinc-400 hover:text-zinc-700"><X size={15} /></button>
             </div>
@@ -295,10 +322,14 @@ export function Header({
                     key={idx}
                     type="button"
                     onClick={() => { setCmdOpen(false); nav(item.to); }}
-                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    onMouseEnter={() => setCmdIdx(idx)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs ${idx === cmdIdx ? "bg-indigo-50 dark:bg-indigo-950/40" : "hover:bg-zinc-100 dark:hover:bg-zinc-800"}`}
                   >
-                    <span className="font-medium text-zinc-900 dark:text-zinc-100">{item.label}</span>
-                    <span className="text-[11px] text-zinc-400">{item.group}</span>
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-zinc-900 dark:text-zinc-100">{item.label}</div>
+                      {item.sub && <div className="truncate text-[10px] text-zinc-400">{item.sub}</div>}
+                    </div>
+                    <span className="shrink-0 text-[11px] text-zinc-400">{item.group}</span>
                   </button>
                 ))
               )}

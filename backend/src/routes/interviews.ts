@@ -20,6 +20,7 @@ const r = Router();
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 
 function clientBaseUrl() {
+  if (env.RENDER_EXTERNAL_URL?.trim()) return env.RENDER_EXTERNAL_URL.trim().replace(/\/+$/, "");
   return (env.CLIENT_ORIGIN.split(",")[0] || "http://localhost:5173").trim().replace(/\/+$/, "");
 }
 

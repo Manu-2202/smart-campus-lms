@@ -23,10 +23,6 @@ function getBreadcrumbs(pathname: string, search: string): string[] {
     const map: Record<string, string> = {
       all: "All Classes",
       create: "Create New Class",
-      upcoming: "Upcoming Classes",
-      live: "Live Classes",
-      completed: "Completed Classes",
-      cancelled: "Cancelled Classes",
     };
     return ["Online Classes", map[tab || "all"] || "All Classes"];
   }

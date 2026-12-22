@@ -15,7 +15,7 @@ import {
 } from "../components/ui";
 import { StudentAssigner } from "../components/StudentAssigner";
 
-type ClassTab = "all" | "create" | "upcoming" | "live" | "completed" | "cancelled";
+type ClassTab = "all" | "create";
 
 const fmtDate = (v?: string) =>
   v ? new Date(v).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
@@ -63,9 +63,7 @@ export default function OnlineClasses() {
   const staff = isStaff(me?.role);
   const sa = isSuperAdmin(me?.role);
 
-  const validTabs: ClassTab[] = staff
-    ? ["all", "create", "upcoming", "live", "completed", "cancelled"]
-    : ["all", "upcoming", "completed"];
+  const validTabs: ClassTab[] = staff ? ["all", "create"] : ["all"];
   const urlTab = sp.get("tab") as ClassTab | null;
   const activeTab: ClassTab = urlTab && validTabs.includes(urlTab) ? urlTab : "all";
   const setTab = (next: ClassTab) => setSp({ tab: next }, { replace: true });
@@ -168,13 +166,7 @@ export default function OnlineClasses() {
     cancelled: rows.filter(r => r.status === "cancelled").length,
   }), [rows]);
 
-  const filteredRows = useMemo(() => {
-    if (activeTab === "upcoming") return rows.filter(r => r.status === "scheduled");
-    if (activeTab === "live") return rows.filter(r => r.status === "live");
-    if (activeTab === "completed") return rows.filter(r => r.status === "completed");
-    if (activeTab === "cancelled") return rows.filter(r => r.status === "cancelled");
-    return rows;
-  }, [rows, activeTab]);
+  const filteredRows = rows;
 
   const meetUrlOf = (c: any) => c?.googleMeetUrl || c?.meetUrl || "";
 
@@ -628,46 +620,37 @@ export default function OnlineClasses() {
       }
     >
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
-        {(staff
-          ? [
-              { id: "all", label: "All Classes", count: counts.all },
-              { id: "create", label: "Create New Class" },
-              { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
-              { id: "live", label: "Live Classes", count: counts.live },
-              { id: "completed", label: "Completed Classes", count: counts.completed },
-              { id: "cancelled", label: "Cancelled Classes", count: counts.cancelled },
-            ]
-          : [
-              { id: "all", label: "Enrolled Classes", count: counts.all },
-              { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
-              { id: "completed", label: "Completed Classes", count: counts.completed },
-            ]
-        ).map((t: any) => {
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                active
-                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
-                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
-              }`}
-            >
-              <span>{t.label}</span>
-              {typeof t.count === "number" && (
-                <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                  active ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900" : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                }`}>
-                  {t.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {staff && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+          {[
+            { id: "all", label: "All Classes", count: counts.all },
+            { id: "create", label: "Create New Class" },
+          ].map((t: any) => {
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  active
+                    ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+                }`}
+              >
+                <span>{t.label}</span>
+                {typeof t.count === "number" && (
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                    active ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900" : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                  }`}>
+                    {t.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Staff View */}
       {staff ? (

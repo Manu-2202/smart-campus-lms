@@ -1,9 +1,9 @@
 import { Link, useLocation } from "react-router-dom";
 import {
   BarChart3, BookOpen, Briefcase, Building2,
-  CalendarClock, CheckCircle2, ClipboardCheck, ClipboardList, GraduationCap,
-  Layers, LayoutDashboard, MonitorPlay, PanelLeftClose, PanelLeftOpen, PlayCircle,
-  PlusCircle, Radio, Settings, Video, X, XCircle,
+  ClipboardCheck, ClipboardList, GraduationCap,
+  Layers, LayoutDashboard, MonitorPlay, PanelLeftClose, PanelLeftOpen,
+  PlusCircle, Radio, Settings, Video, X,
 } from "lucide-react";
 import { isDeptLeader, isStaff, isSuperAdmin, useAuth } from "../lib/auth";
 
@@ -67,10 +67,6 @@ export function Sidebar({
           items: [
             { to: "/online-classes?tab=all", label: "All Classes", icon: Layers },
             { to: "/online-classes?tab=create", label: "Create New Class", icon: PlusCircle },
-            { to: "/online-classes?tab=upcoming", label: "Upcoming Classes", icon: CalendarClock },
-            { to: "/online-classes?tab=live", label: "Live Classes", icon: PlayCircle },
-            { to: "/online-classes?tab=completed", label: "Completed Classes", icon: CheckCircle2 },
-            { to: "/online-classes?tab=cancelled", label: "Cancelled Classes", icon: XCircle },
           ],
         },
         {
@@ -101,8 +97,6 @@ export function Sidebar({
           section: "ONLINE CLASSES",
           items: [
             { to: "/online-classes?tab=all", label: "Enrolled Classes", icon: MonitorPlay },
-            { to: "/online-classes?tab=upcoming", label: "Upcoming Classes", icon: CalendarClock },
-            { to: "/online-classes?tab=completed", label: "Completed Classes", icon: CheckCircle2 },
           ],
         },
         {

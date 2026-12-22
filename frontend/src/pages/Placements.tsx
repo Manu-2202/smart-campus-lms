@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
-  AlertTriangle, Briefcase, CheckCircle2, Mail, Paperclip,
+  AlertTriangle, Briefcase, CheckCircle2, ExternalLink, Mail, Paperclip,
   Send, Trash2, Upload, Users,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -15,6 +15,12 @@ import {
 import { StudentAssigner } from "../components/StudentAssigner";
 
 type AttachmentItem = { name: string; key: string; url: string };
+
+const normalizeApplyUrl = (raw?: string) => {
+  const v = String(raw || "").trim();
+  if (!v) return "";
+  return /^https?:\/\//i.test(v) ? v : `https://${v}`;
+};
 
 const FILE_ACCEPT = ".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.png,.jpg,.jpeg,.zip";
 
@@ -97,7 +103,7 @@ export default function Placements() {
     location: a.location || undefined,
     minCgpa: a.minCgpa ? Number(a.minCgpa) : undefined,
     deadline: a.deadline || undefined,
-    link: a.link || undefined,
+    link: normalizeApplyUrl(a.link) || undefined,
     eligibleOnly: !!a.eligibleOnly,
     studentIds: a.studentIds ?? [],
     attachments: a.attachments ?? [],
@@ -252,6 +258,10 @@ export default function Placements() {
   };
 
   const saveAnnEdit = async () => {
+    if (!editAnn.link?.trim()) {
+      toast.warning("Apply Link required", "Enter a valid application URL.");
+      return;
+    }
     try {
       await send(`/placements/announcements/${editAnn._id}`, {
         company: editAnn.company,
@@ -260,6 +270,7 @@ export default function Placements() {
         salary: editAnn.salary || undefined,
         location: editAnn.location || undefined,
         deadline: editAnn.deadline || undefined,
+        link: normalizeApplyUrl(editAnn.link),
       }, "PATCH");
       setEditAnn(null);
       toast.success("Job drive updated");
@@ -386,7 +397,16 @@ export default function Placements() {
                       )}
                     </div>
                     <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      {!applied && (
+                      {x.link ? (
+                        <a
+                          href={normalizeApplyUrl(x.link)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn text-xs"
+                        >
+                          <Briefcase size={13} /> Apply Now <ExternalLink size={12} />
+                        </a>
+                      ) : !applied ? (
                         <button
                           type="button"
                           className="btn text-xs"
@@ -394,10 +414,7 @@ export default function Placements() {
                         >
                           <Briefcase size={13} /> Apply Now
                         </button>
-                      )}
-                      {x.link && (
-                        <a href={x.link} target="_blank" rel="noreferrer" className="btn-ghost text-xs">External Portal</a>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -554,7 +571,7 @@ export default function Placements() {
                 <FormInput type="number" step="0.1" placeholder="Min CGPA" value={a.minCgpa ?? ""} onChange={sa("minCgpa")} />
                 <FormInput type="date" value={a.deadline ?? ""} onChange={sa("deadline")} />
               </div>
-              <FormInput placeholder="External Application URL (optional)" value={a.link ?? ""} onChange={sa("link")} />
+              <FormInput label="Apply Link *" type="url" placeholder="https://company.com/careers/apply" value={a.link ?? ""} onChange={sa("link")} />
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Attach Job Brochure / JD Files</label>
@@ -579,7 +596,21 @@ export default function Placements() {
                 <div className="mb-1 text-xs font-medium text-slate-500">Target specific users (optional)</div>
                 <StudentAssigner selected={a.studentIds ?? []} onChange={ids => setA((p: any) => ({ ...p, studentIds: ids }))} collegeId={effCol || undefined} maxHeight="max-h-28" />
               </div>
-              <button className="btn-ghost w-full" disabled={annUploading} onClick={async () => { try { setPrev(await send("/placements/announcements/preview", body())); } catch (e: any) { toast.error("Preview error", e.message); } }}>
+              <button
+                className="btn-ghost w-full"
+                disabled={annUploading}
+                onClick={async () => {
+                  if (!a.company?.trim() || !a.role?.trim() || !a.description?.trim()) {
+                    toast.warning("Required fields", "Enter company, job role, and description.");
+                    return;
+                  }
+                  if (!a.link?.trim()) {
+                    toast.warning("Apply Link required", "Enter the job application URL before publishing.");
+                    return;
+                  }
+                  try { setPrev(await send("/placements/announcements/preview", body())); } catch (e: any) { toast.error("Preview error", e.message); }
+                }}
+              >
                 Preview Job Drive &amp; Recipient Count
               </button>
               {prev && (
@@ -640,6 +671,11 @@ export default function Placements() {
                         <span className="ml-2 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">{x.applicationsCount ?? 0} Applicant(s)</span>
                       </div>
                       <div className="text-xs text-slate-500">{x.salary || "-"} {x.location && `· ${x.location}`} {x.deadline && `· apply by ${fmt(x.deadline)}`}</div>
+                      {x.link && (
+                        <a href={normalizeApplyUrl(x.link)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline dark:text-indigo-400">
+                          <ExternalLink size={11} /> {x.link}
+                        </a>
+                      )}
                     </div>
                     <DropdownMenu actions={[{ label: "Edit", onClick: () => setEditAnn({ ...x, deadline: x.deadline ? String(x.deadline).slice(0, 10) : "" }) }, { label: "Delete", danger: true, onClick: () => delAnn(x._id) }]} />
                   </div>
@@ -765,6 +801,7 @@ export default function Placements() {
             <FormInput label="Location" value={editAnn.location ?? ""} onChange={e => setEditAnn({ ...editAnn, location: e.target.value })} />
             <FormInput label="Deadline" type="date" value={editAnn.deadline ?? ""} onChange={e => setEditAnn({ ...editAnn, deadline: e.target.value })} />
           </div>
+          <FormInput label="Apply Link *" type="url" placeholder="https://company.com/careers/apply" value={editAnn.link ?? ""} onChange={e => setEditAnn({ ...editAnn, link: e.target.value })} />
           <div className="flex justify-end gap-2">
             <button className="btn-ghost" onClick={() => setEditAnn(null)}>Cancel</button>
             <button className="btn" onClick={saveAnnEdit}>Save</button>

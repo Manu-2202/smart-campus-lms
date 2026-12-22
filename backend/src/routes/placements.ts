@@ -256,7 +256,7 @@ const annSchema = z.object({
   location: z.string().optional(),
   deadline: z.coerce.date().optional(),
   interviewDate: z.coerce.date().optional(),
-  link: z.string().url().optional(),
+  link: z.string().trim().url("Apply Link must be a valid URL (e.g. https://...)"),
   departments: z.array(z.string()).default([]),
   years: z.array(z.number()).default([]),
   studentIds: z.array(z.string()).default([]),

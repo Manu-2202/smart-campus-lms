@@ -338,7 +338,7 @@ test("Virtual Interview: Schedule, Join, Identity Verification, Evaluation, Mobi
   assert.equal(comp.status, 200);
   assert.equal(comp.json.data.status, "completed");
 
-  // Schedule Interview 2 (mobile phone termination flow)
+  // Schedule Interview 2 (interviews must NOT enforce mobile detection or tab-switch termination; restrictions are exam-only)
   const iv2Res = await admA.req("POST", "/api/interviews", {
     title: "Technical Round 2",
     candidateId: String(stuA._id),
@@ -356,26 +356,23 @@ test("Virtual Interview: Schedule, Join, Identity Verification, Evaluation, Mobi
     meta: { confidence: 0.91 },
   });
   assert.equal(ph.status, 200);
-  assert.equal(ph.json.data.action, "terminated");
-  assert.equal(ph.json.data.terminationReason, "Terminated – Mobile Phone Detected");
+  assert.equal(ph.json.data.action, "none");
 
-  // Re-joining terminated interview is blocked
+  const tb = await stu1.req("POST", `/api/interviews/${iv2Id}/events`, {
+    eventId: "iv-tab-1",
+    type: "tab_switch",
+  });
+  assert.equal(tb.status, 200);
+  assert.equal(tb.json.data.action, "none");
+
+  // Candidate can re-enter unrestricted interview cleanly
   const rejoinIv2 = await stu1.req("POST", `/api/interviews/${iv2Id}/join`, { consent: true });
-  assert.equal(rejoinIv2.status, 403);
-  assert.equal(rejoinIv2.json.error.code, "TERMINATED");
+  assert.equal(rejoinIv2.status, 200);
 
-  // Monitor filters work for completed vs terminated interviews
+  // Monitor filters work for completed interviews
   const compList = await admA.req("GET", "/api/proctoring/sessions?mode=interview&filter=completed");
   assert.equal(compList.status, 200);
   assert.ok(compList.json.data.some((s: any) => s.title === "Technical Round 1" && s.status === "completed"));
-
-  const suspList = await admA.req("GET", "/api/proctoring/sessions?mode=interview&filter=suspicious");
-  assert.equal(suspList.status, 200);
-  const iv2Row = suspList.json.data.find((s: any) => s.title === "Technical Round 2");
-  assert.ok(iv2Row);
-  assert.equal(iv2Row.status, "terminated");
-  assert.equal(iv2Row.mobileDetected, true);
-  assert.equal(iv2Row.terminationReason, "Terminated – Mobile Phone Detected");
 
   // Google Meet status & unconfigured guard (must never return secrets or fake Meet URLs)
   assert.equal((await stu1.req("GET", "/api/interviews/google/status")).status, 403);

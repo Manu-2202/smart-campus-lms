@@ -475,68 +475,14 @@ r.post("/:id/events", validate(z.object({
 })), ah(async (req, res) => {
   const iv = await Interview.findById(req.params.id);
   canAccessInterview(req.user!, iv);
-  if (iv!.status === "terminated" || iv!.status === "completed") {
-    return ok(res, { action: iv!.status === "terminated" ? "terminated" : "none", terminationReason: iv!.terminationReason });
+  if (iv!.status === "terminated" || iv!.status === "completed" || iv!.status === "cancelled") {
+    return ok(res, { action: "none" });
   }
 
-  const { eventId, type, description, meta } = req.body;
-  const severity = EVENT_SEVERITY[type];
-  const ev = await ProctorEvent.create({
-    collegeId: iv!.collegeId,
-    departmentId: iv!.departmentId,
-    interview: iv!._id,
-    student: iv!.candidate,
-    mode: "interview",
-    eventId,
-    type,
-    description: description || EVENT_DESC[type] || type,
-    severity,
-    confidence: meta?.confidence,
-    meta,
-  });
-
-  if (severity === "medium" || severity === "high") iv!.suspiciousCount = (iv!.suspiciousCount ?? 0) + 1;
-  if (type === "tab_switch") iv!.tabSwitches = (iv!.tabSwitches ?? 0) + 1;
-  if (type === "camera_lost" || type === "camera_permission_revoked") iv!.cameraStatus = "disconnected";
-  if (type === "camera_restored") iv!.cameraStatus = "active";
-  if (type === "mic_revoked") iv!.micStatus = "revoked";
-  if (type === "mic_muted") iv!.micStatus = "muted";
-  if (type === "mic_noise_detected") iv!.micStatus = "noise_warning";
-  if (type === "mic_restored") iv!.micStatus = "active";
-
-  let action: "none" | "warning" | "terminated" = severity === "high" || severity === "medium" ? "warning" : "none";
-  let terminationReason: string | undefined;
-
-  if (type === "possible_phone" || type === "phone_repeated") {
-    terminationReason = PHONE_TERMINATION_REASON;
-    iv!.status = "terminated";
-    iv!.mobileDetected = true;
-    iv!.terminationReason = terminationReason;
-    iv!.endedAt = new Date();
-    iv!.cameraStatus = "ended";
-    action = "terminated";
-  }
-
-  await iv!.save();
-  const tenant = { collegeId: String(iv!.collegeId), departmentId: iv!.departmentId ? String(iv!.departmentId) : undefined };
-  emitMonitor("proctor:event", {
-    id: String(ev._id),
-    collegeId: tenant.collegeId,
-    interview: String(iv!._id),
-    student: String(iv!.candidate),
-    mode: "interview",
-    type: ev.type,
-    severity: ev.severity,
-    at: (ev as any).createdAt,
-  }, tenant);
-  emitInterview(String(iv!._id), "interview:event", { id: String(ev._id), type: ev.type, description: ev.description, severity: ev.severity, at: (ev as any).createdAt, action, terminationReason });
-  if (action === "terminated") {
-    emitInterview(String(iv!._id), "interview:terminated", { status: "terminated", terminationReason });
-    emitUser(String(iv!.candidate), "proctor:warning", { action: "terminated", type: "possible_phone", terminationReason });
-    emitMonitor("interview:updated", { interviewId: String(iv!._id), status: "terminated", terminationReason, mobileDetected: true }, tenant);
-  }
-  await audit(req, `interview.${type}`, "Interview", String(iv!._id), { eventId, terminationReason });
-  ok(res, { action, terminationReason, suspiciousCount: iv!.suspiciousCount });
+  // Interviews and classes have no mobile-phone or tab-switch restrictions; only Examinations enforce proctoring restrictions.
+  const { eventId, type } = req.body;
+  await audit(req, `interview.${type}`, "Interview", String(iv!._id), { eventId, ignoredRestriction: true });
+  ok(res, { action: "none", suspiciousCount: iv!.suspiciousCount ?? 0 });
 }));
 
 export default r;

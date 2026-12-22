@@ -84,26 +84,37 @@ export function MediaConsentCheck({ mode, title, requireCamera, requireMic, busy
               {mode === "interview" ? "Virtual Interview" : "Online Examination"}
             </span>
             <h2 className="mt-1 text-xl font-semibold">{title}</h2>
-            <p className="text-xs text-slate-500">System Readiness &amp; Proctoring Verification</p>
+            <p className="text-xs text-slate-500">
+              {mode === "interview" ? "Camera & Microphone Setup" : "System Readiness & Proctoring Verification"}
+            </p>
           </div>
           {onCancel && <button type="button" className="btn-ghost text-xs" onClick={onCancel}>Back</button>}
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm space-y-2 dark:border-slate-800 dark:bg-slate-900/60">
           <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
-            <ShieldCheck size={16} className="text-brand" /> Session Guidelines &amp; Transparency Notice
+            <ShieldCheck size={16} className="text-brand" /> {mode === "interview" ? "Audio & Video Readiness" : "Session Guidelines & Transparency Notice"}
           </div>
-          <ul className="list-disc pl-5 text-xs space-y-1 text-slate-600 dark:text-slate-300">
-            <li><b>Webcam &amp; Microphone Monitoring:</b> Only your webcam and microphone are monitored during this {mode === "interview" ? "interview" : "examination"}.</li>
-            <li><b>No Screen Recording:</b> This platform does <b>not</b> capture screenshots or record your desktop screen.</li>
-            <li><b>Continuous Presence Checks:</b> Ensure good lighting, keep your face clearly visible, stay centered, and do not switch tabs or allow others into the frame.</li>
-          </ul>
-          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-            <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-            <div>
-              <b>Strict Mobile Phone Policy:</b> AI camera monitoring detects mobile phones. If a mobile phone is detected in your camera view, the warning <i>"MOBILE PHONE DETECTED! Your session is being terminated due to suspicious activity."</i> will be shown once and your session will terminate immediately with no re-entry.
-            </div>
-          </div>
+          {mode === "interview" ? (
+            <ul className="list-disc pl-5 text-xs space-y-1 text-slate-600 dark:text-slate-300">
+              <li><b>Camera &amp; Microphone Check:</b> Verify your webcam and microphone work cleanly before joining the call.</li>
+              <li><b>No Recording or Restrictions:</b> This platform does <b>not</b> record video, audio, or desktop screens during virtual interviews.</li>
+            </ul>
+          ) : (
+            <>
+              <ul className="list-disc pl-5 text-xs space-y-1 text-slate-600 dark:text-slate-300">
+                <li><b>Webcam &amp; Microphone Monitoring:</b> Only your webcam and microphone are monitored during this examination.</li>
+                <li><b>No Screen Recording:</b> This platform does <b>not</b> capture screenshots or record your desktop screen.</li>
+                <li><b>Continuous Presence Checks:</b> Ensure good lighting, keep your face clearly visible, stay centered, and do not switch tabs or allow others into the frame.</li>
+              </ul>
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                <div>
+                  <b>Strict Mobile Phone Policy:</b> AI camera monitoring detects mobile phones. If a mobile phone is detected in your camera view, the warning <i>"MOBILE PHONE DETECTED! Your session is being terminated due to suspicious activity."</i> will be shown once and your session will terminate immediately with no re-entry.
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {(requireCamera || requireMic) && (
@@ -154,7 +165,11 @@ export function MediaConsentCheck({ mode, title, requireCamera, requireMic, busy
 
         <label className="flex items-start gap-2 text-xs cursor-pointer">
           <input type="checkbox" checked={agreed} onChange={e => setAgreed(e.target.checked)} className="mt-0.5" />
-          <span>I confirm that I have read the guidelines, authorize webcam and microphone monitoring (no screen recording), and understand that mobile phone detection terminates the session immediately.</span>
+          <span>
+            {mode === "interview"
+              ? "I confirm that my camera and microphone are ready to join the virtual interview."
+              : "I confirm that I have read the guidelines, authorize webcam and microphone monitoring (no screen recording), and understand that mobile phone detection terminates the session immediately."}
+          </span>
         </label>
 
         <div className="flex justify-end gap-2">

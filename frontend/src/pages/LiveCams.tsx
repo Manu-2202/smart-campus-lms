@@ -236,7 +236,6 @@ export default function LiveCams({ initialTab }: { initialTab?: "streams" | "per
   }, [cams, modeFilter, search]);
 
   const sessList = sessions.data ?? [];
-  const phoneTerminated = sessList.filter((s: any) => s.mobileDetected);
   const micWarnings = (events.data ?? []).filter((e: any) => String(e.type).startsWith("mic_"));
 
   const saveEvaluation = async () => {
@@ -308,15 +307,6 @@ export default function LiveCams({ initialTab }: { initialTab?: "streams" | "per
         </div>
       }
     >
-      {phoneTerminated.length > 0 && (
-        <div className="flex items-center gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-300">
-          <ShieldAlert size={18} className="shrink-0 text-red-600" />
-          <div>
-            <b>MOBILE PHONE DETECTED:</b> {phoneTerminated.length} session(s) terminated ({phoneTerminated.map((p: any) => `${p.candidateName} — ${p.title}`).slice(0, 3).join(", ")}).
-          </div>
-        </div>
-      )}
-
       {/* Filter & Merged Tab Bar */}
       <div className="card flex flex-wrap items-center justify-between gap-3 py-3">
         <div className="flex flex-wrap gap-1 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-1 dark:border-zinc-800 dark:bg-zinc-950/60">

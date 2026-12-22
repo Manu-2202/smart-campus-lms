@@ -9,7 +9,6 @@ import {
 import { get, send } from "../lib/api";
 import { MediaConsentCheck } from "../components/MediaConsentCheck";
 import { ConfirmationDialog, StatusBadge, useToast } from "../components/ui";
-import { useWebcamProctor } from "../lib/useWebcamProctor";
 import { useLiveCamBroadcast } from "../lib/useLiveCamBroadcast";
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -32,22 +31,16 @@ export default function InterviewRoom() {
   const [joining, setJoining] = useState(false);
   const [done, setDone] = useState<"" | "completed" | "terminated">("");
   const [termReason, setTermReason] = useState("");
-  const [mobileAlertOnce, setMobileAlertOnce] = useState(false);
-  const [warning, setWarning] = useState("");
   const [peerConnected, setPeerConnected] = useState(false);
   const [peerMedia, setPeerMedia] = useState<{ cam: boolean; mic: boolean }>({ cam: true, mic: true });
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
-  const [camOk, setCamOk] = useState(true);
-  const [micOk, setMicOk] = useState(true);
-  const [aiStatus, setAiStatus] = useState<"loading" | "active" | "fallback" | "error">("loading");
-  const [events, setEvents] = useState<any[]>([]);
   const [now, setNow] = useState(Date.now());
   const [offset, setOffset] = useState(0);
   const [deadlineAt, setDeadlineAt] = useState<number | null>(null);
 
   const [panelOpen, setPanelOpen] = useState(true);
-  const [panelTab, setPanelTab] = useState<"profile" | "eval" | "ai">("profile");
+  const [panelTab, setPanelTab] = useState<"profile" | "eval">("profile");
   const [checkedQs, setCheckedQs] = useState<Record<number, boolean>>({});
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [candProfile, setCandProfile] = useState<any>(null);
@@ -61,8 +54,6 @@ export default function InterviewRoom() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const socketRef = useRef<Socket | null>(null);
-  const mobileHandled = useRef(false);
-  const lastTabAt = useRef(0);
 
   const role: "candidate" | "interviewer" = data?.role ?? "candidate";
   const iv = data?.interview;
@@ -81,7 +72,6 @@ export default function InterviewRoom() {
       const res = await get(`/interviews/${interviewId}`);
       setData(res);
       setOffset((res.serverNow ?? Date.now()) - Date.now());
-      setEvents(res.events ?? []);
       setFeedback(res.interview?.feedback ?? "");
       setRating(res.interview?.rating ?? 4);
       setRecommendation(res.interview?.recommendation ?? "pending");
@@ -123,43 +113,6 @@ export default function InterviewRoom() {
   }, []);
 
   useEffect(() => { attachLocalPreview(); }, [joined, camOn, attachLocalPreview]);
-
-  const terminateForMobile = useCallback(async (meta?: any) => {
-    if (mobileHandled.current) return;
-    mobileHandled.current = true;
-    setMobileAlertOnce(true);
-    setTermReason("Terminated – Mobile Phone Detected");
-    const normMeta = typeof meta === "number" ? { confidence: meta } : (meta ?? {});
-    try {
-      await send(`/interviews/${interviewId}/events`, {
-        eventId: uid(),
-        type: "possible_phone",
-        description: "Mobile phone detected via webcam analysis during virtual interview.",
-        meta: { ...normMeta, source: "browser_camera" },
-      });
-    } catch { /* ignore */ }
-    setTimeout(() => {
-      stopEverything();
-      setMobileAlertOnce(false);
-      setDone("terminated");
-    }, 2000);
-  }, [interviewId, stopEverything]);
-
-  const reportCandidateEvent = useCallback(async (type: string, meta?: any) => {
-    if (role !== "candidate" || done) return;
-    if (type === "possible_phone") {
-      terminateForMobile(meta);
-      return;
-    }
-    try {
-      const r = await send(`/interviews/${interviewId}/events`, { eventId: uid(), type, meta });
-      if (r.action === "terminated") {
-        setTermReason(r.terminationReason || "Terminated – Policy Violation");
-        stopEverything();
-        setDone("terminated");
-      }
-    } catch { /* ignore */ }
-  }, [role, done, interviewId, stopEverything, terminateForMobile]);
 
   useEffect(() => {
     if (!joined || !interviewId || done) return;
@@ -245,13 +198,7 @@ export default function InterviewRoom() {
     });
 
     socket.on("interview:media-state", (msg: any) => setPeerMedia({ cam: !!msg.cam, mic: !!msg.mic }));
-    socket.on("interview:event", (ev: any) => setEvents(prev => [ev, ...prev].slice(0, 50)));
     socket.on("interview:updated", (patch: any) => setData((prev: any) => prev ? ({ ...prev, interview: { ...prev.interview, ...patch } }) : prev));
-    socket.on("interview:terminated", (payload: any) => {
-      setTermReason(payload?.reason || "Terminated – Mobile Phone Detected");
-      stopEverything();
-      setDone("terminated");
-    });
     socket.on("interview:completed", () => { stopEverything(); setDone("completed"); });
 
     return () => {
@@ -263,40 +210,8 @@ export default function InterviewRoom() {
     };
   }, [joined, interviewId, role, done, stopEverything]); // eslint-disable-line
 
-  useEffect(() => {
-    if (!joined || role !== "candidate" || done || mobileAlertOnce) return;
-    const onSwitch = (reason: string) => {
-      const t = Date.now();
-      if (t - lastTabAt.current < 1500) return;
-      lastTabAt.current = t;
-      setWarning("Tab switch / focus loss detected and recorded for the interviewer.");
-      reportCandidateEvent("tab_switch", { reason });
-    };
-    const vis = () => { if (document.visibilityState === "hidden") onSwitch("visibility"); };
-    const blur = () => onSwitch("window_blur");
-    document.addEventListener("visibilitychange", vis);
-    window.addEventListener("blur", blur);
-    return () => { document.removeEventListener("visibilitychange", vis); window.removeEventListener("blur", blur); };
-  }, [joined, role, done, mobileAlertOnce, reportCandidateEvent]);
-
-  useWebcamProctor({
-    enabled: !!(joined && role === "candidate" && !done && !mobileAlertOnce),
-    requireCamera: true,
-    requireMic: true,
-    videoRef: localVideoRef,
-    streamRef: localStreamRef,
-    onReportEvent: async (type, meta) => {
-      if (type !== "possible_phone") return reportCandidateEvent(type, meta);
-    },
-    onCameraStatus: ok => setCamOk(ok),
-    onMicStatus: ok => setMicOk(ok),
-    onWarning: w => setWarning(w),
-    onMobileDetected: confidence => terminateForMobile({ confidence }),
-    onAiStatus: s => setAiStatus(s),
-  });
-
   useLiveCamBroadcast({
-    enabled: !!(joined && role === "candidate" && camOk && camOn && !done && !mobileAlertOnce),
+    enabled: !!(joined && role === "candidate" && camOn && !done),
     kind: "interview",
     sessionId: interviewId,
     streamRef: localStreamRef,
@@ -344,8 +259,6 @@ export default function InterviewRoom() {
     localStreamRef.current?.getAudioTracks().forEach(t => { t.enabled = next; });
     setMicOn(next);
     socketRef.current?.emit("interview:media-state", { interviewId, cam: camOn, mic: next });
-    if (role === "candidate" && !next) reportCandidateEvent("mic_muted", { mutedByUser: true });
-    if (role === "candidate" && next) reportCandidateEvent("mic_restored");
   };
 
   const toggleCam = () => {
@@ -353,23 +266,6 @@ export default function InterviewRoom() {
     localStreamRef.current?.getVideoTracks().forEach(t => { t.enabled = next; });
     setCamOn(next);
     socketRef.current?.emit("interview:media-state", { interviewId, cam: next, mic: micOn });
-    if (role === "candidate" && !next) reportCandidateEvent("camera_lost", { disabledByUser: true });
-    if (role === "candidate" && next) reportCandidateEvent("camera_restored");
-  };
-
-  const reconnectCandidateMedia = async () => {
-    setErr("");
-    try {
-      localStreamRef.current?.getTracks().forEach(t => t.stop());
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" }, audio: true });
-      localStreamRef.current = stream;
-      if (localVideoRef.current) { localVideoRef.current.srcObject = stream; localVideoRef.current.play().catch(() => {}); }
-      setCamOk(true); setMicOk(true); setCamOn(true); setMicOn(true);
-      reportCandidateEvent("camera_restored");
-      reportCandidateEvent("mic_restored");
-    } catch (e: any) {
-      setErr(e?.message || "Please grant webcam and microphone access to continue.");
-    }
   };
 
   const verifyIdentity = async (verified: boolean) => {
@@ -498,14 +394,6 @@ export default function InterviewRoom() {
             </div>
             <div className="truncate text-xs text-slate-400">
               User: {iv.candidate?.name} {iv.candidate?.rollNo ? `(${iv.candidate.rollNo})` : ""} · Interviewer: {iv.interviewer?.name} · No Recording
-              {role === "candidate" && (
-                <>
-                  <span className={`ml-2 rounded px-1.5 py-0.5 text-[10px] ${aiStatus === "active" ? "bg-emerald-950 text-emerald-300" : "bg-amber-950 text-amber-300"}`}>
-                    {aiStatus === "active" ? "AI Guard Active" : "Initializing AI Guard…"}
-                  </span>
-                  {!micOk && <span className="ml-1.5 rounded bg-amber-950 px-1.5 py-0.5 text-[10px] text-amber-300">Mic Warning</span>}
-                </>
-              )}
             </div>
           </div>
         </div>
@@ -531,13 +419,6 @@ export default function InterviewRoom() {
           </button>
         </div>
       </header>
-
-      {warning && (
-        <div className="shrink-0 flex items-center justify-between border-b border-amber-500/30 bg-amber-500/15 px-5 py-2 text-xs font-medium text-amber-200">
-          <span>{warning}</span>
-          <button className="underline" onClick={() => setWarning("")}>Dismiss</button>
-        </div>
-      )}
 
       {/* Main Video Stage + Collapsible Right Sidebar */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -623,11 +504,10 @@ export default function InterviewRoom() {
         {/* Collapsible Right Panel */}
         {panelOpen && (
           <aside className="w-full max-w-sm shrink-0 border-l border-slate-800 bg-[#111827] flex flex-col">
-            <div className="grid grid-cols-3 gap-1 border-b border-slate-800 p-2 text-xs">
+            <div className="grid grid-cols-2 gap-1 border-b border-slate-800 p-2 text-xs">
               {([
                 ["profile", "Profile & Qs"],
                 ["eval", role === "interviewer" ? "Evaluate" : "Guidelines"],
-                ["ai", `AI Feed (${events.length})`],
               ] as const).map(([k, lbl]) => (
                 <button
                   key={k}
@@ -714,28 +594,11 @@ export default function InterviewRoom() {
 
               {panelTab === "eval" && role === "candidate" && (
                 <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 text-xs text-slate-300">
-                  <div className="font-semibold text-white">Candidate Conduct Guidelines</div>
+                  <div className="font-semibold text-white">Interview Session Info</div>
                   <ul className="list-disc pl-4 space-y-1.5">
-                    <li>Keep your camera and microphone active for the entire interview.</li>
-                    <li>Do not hold or use a mobile phone in view of the camera.</li>
+                    <li>Keep your camera and microphone unmuted when speaking.</li>
                     <li>No video, audio, or screen recording is stored by the platform.</li>
                   </ul>
-                </div>
-              )}
-
-              {panelTab === "ai" && (
-                <div className="space-y-2">
-                  {!events.length ? (
-                    <p className="py-8 text-center text-xs text-slate-500">No suspicious events flagged.</p>
-                  ) : events.map((ev: any, idx: number) => (
-                    <div key={ev._id || ev.eventId || idx} className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-xs">
-                      <div className="flex items-center justify-between font-semibold">
-                        <span className={ev.severity === "high" ? "text-red-400" : "text-amber-300"}>{ev.type}</span>
-                        <span className="text-[11px] text-slate-500">{ev.createdAt ? new Date(ev.createdAt).toLocaleTimeString() : ""}</span>
-                      </div>
-                      {ev.description && <div className="mt-1 text-slate-400">{ev.description}</div>}
-                    </div>
-                  ))}
                 </div>
               )}
             </div>
@@ -752,35 +615,6 @@ export default function InterviewRoom() {
         onConfirm={() => saveEvaluation(true)}
         onCancel={() => setConfirmEnd(false)}
       />
-
-      {role === "candidate" && (!camOk || !micOk) && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/80 p-4 backdrop-blur-md">
-          <div className="animate-scale-in card max-w-md space-y-3 text-slate-900 dark:text-white">
-            <h3 className="font-semibold text-red-600">Camera / Microphone Disconnected</h3>
-            <p className="text-sm text-slate-600 dark:text-slate-300">Reconnect your webcam and microphone immediately to continue the virtual interview.</p>
-            <button className="btn w-full" onClick={reconnectCandidateMedia}>Reconnect Camera &amp; Microphone</button>
-          </div>
-        </div>
-      )}
-
-      {mobileAlertOnce && (
-        <div className="animate-fade-in fixed inset-0 z-[95] grid place-items-center bg-red-950/90 p-4 backdrop-blur-md">
-          <div className="animate-scale-in card max-w-lg space-y-4 border-2 border-red-500 text-center text-slate-900 shadow-2xl dark:text-white">
-            <div className="mx-auto grid h-16 w-16 animate-pulse place-items-center rounded-full bg-red-100 text-red-600">
-              <ShieldAlert size={36} />
-            </div>
-            <div className="space-y-1.5">
-              <h2 className="text-2xl font-extrabold tracking-tight text-red-600">MOBILE PHONE DETECTED</h2>
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                Your virtual interview has been terminated due to a violation of examination guidelines.
-              </p>
-            </div>
-            <div className="rounded-xl bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300">
-              Status: Terminated – Mobile Phone Detected · Ending Session…
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

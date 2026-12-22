@@ -117,11 +117,36 @@ export function Header({
   }, []);
 
   const markNotificationsRead = async () => {
-    if (!unreadCount) return;
+    const current: any[] = qc.getQueryData(["header-notes", me?._id]) ?? noteItems;
+    if (!current.some(n => !n.read)) return;
+    qc.setQueryData(["header-notes", me?._id], (old: any) =>
+      Array.isArray(old) ? old.map((item: any) => ({ ...item, read: true })) : old
+    );
     try {
       await send("/admin/notifications/read", {});
       qc.invalidateQueries({ queryKey: ["header-notes"] });
-    } catch {}
+    } catch {
+      qc.invalidateQueries({ queryKey: ["header-notes"] });
+    }
+  };
+
+  const markSingleRead = async (id: string) => {
+    qc.setQueryData(["header-notes", me?._id], (old: any) =>
+      Array.isArray(old) ? old.map((item: any) => (item._id === id ? { ...item, read: true } : item)) : old
+    );
+    try {
+      await send(`/admin/notifications/${id}/read`, {});
+      qc.invalidateQueries({ queryKey: ["header-notes"] });
+    } catch {
+      qc.invalidateQueries({ queryKey: ["header-notes"] });
+    }
+  };
+
+  const toggleNotifications = () => {
+    const next = !notifOpen;
+    setNotifOpen(next);
+    setUserOpen(false);
+    if (next) void markNotificationsRead();
   };
 
   const cmdResults = useMemo(() => {
@@ -228,7 +253,7 @@ export function Header({
           <div ref={notifRef} className="relative">
             <button
               type="button"
-              onClick={() => { setNotifOpen(o => !o); setUserOpen(false); }}
+              onClick={toggleNotifications}
               className="btn-ghost relative !h-8 !w-8 !p-0"
               aria-label="Notifications"
             >
@@ -242,11 +267,15 @@ export function Header({
                 <div className="mb-2 flex items-center justify-between border-b border-zinc-100 pb-2 dark:border-zinc-800">
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Notifications</span>
-                    {unreadCount > 0 && (
+                    {unreadCount > 0 ? (
                       <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300">
                         {unreadCount} new
                       </span>
-                    )}
+                    ) : noteItems.length > 0 ? (
+                      <span className="rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                        All read
+                      </span>
+                    ) : null}
                   </div>
                   {unreadCount > 0 && (
                     <button type="button" onClick={markNotificationsRead} className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400">
@@ -259,10 +288,18 @@ export function Header({
                     <p className="py-6 text-center text-xs text-zinc-400">No notifications</p>
                   ) : (
                     noteItems.slice(0, 8).map((n: any) => (
-                      <div key={n._id} className={`rounded-lg p-2.5 text-xs ${n.read ? "bg-zinc-50/70 dark:bg-zinc-900/50" : "bg-indigo-50/60 ring-1 ring-indigo-100 dark:bg-indigo-950/30 dark:ring-indigo-900/40"}`}>
-                        <div className="font-medium text-zinc-900 dark:text-white">{n.title}</div>
+                      <button
+                        type="button"
+                        key={n._id}
+                        onClick={() => { if (!n.read) void markSingleRead(n._id); }}
+                        className={`w-full rounded-lg p-2.5 text-left text-xs transition ${n.read ? "bg-zinc-50/70 hover:bg-zinc-100/80 dark:bg-zinc-900/50 dark:hover:bg-zinc-900" : "bg-indigo-50/60 ring-1 ring-indigo-100 hover:bg-indigo-50 dark:bg-indigo-950/30 dark:ring-indigo-900/40"}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-zinc-900 dark:text-white">{n.title}</span>
+                          {!n.read && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-600" />}
+                        </div>
                         <div className="mt-0.5 text-zinc-500 dark:text-zinc-400">{n.body}</div>
-                      </div>
+                      </button>
                     ))
                   )}
                 </div>

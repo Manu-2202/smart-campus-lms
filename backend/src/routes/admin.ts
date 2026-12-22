@@ -741,7 +741,12 @@ r.post("/notifications", requireRole(...deptLeaders), validate(z.object({ title:
 }));
 
 r.post("/notifications/read", ah(async (req, res) => {
-  await Notification.updateMany({ user: req.user!.id, read: false }, { read: true });
+  await Notification.updateMany({ user: req.user!.id, read: { $ne: true } }, { $set: { read: true } });
+  ok(res, { ok: true });
+}));
+
+r.post("/notifications/:id/read", ah(async (req, res) => {
+  await Notification.updateOne({ _id: req.params.id, user: req.user!.id }, { $set: { read: true } });
   ok(res, { ok: true });
 }));
 

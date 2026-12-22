@@ -84,7 +84,7 @@ export function Sidebar({
         {
           section: "SYSTEM",
           items: [
-            ...(leader ? [{ to: "/logs", label: "Worker & Tutor Logs", icon: ClipboardList }] : []),
+            ...(leader ? [{ to: "/logs", label: "Employee & Tutor Logs", icon: ClipboardList }] : []),
             { to: "/?panel=notifications", label: "Notifications", icon: Bell },
             { to: "/profile", label: "Settings", icon: Settings },
           ],

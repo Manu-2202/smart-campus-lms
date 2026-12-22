@@ -34,7 +34,7 @@ function getBreadcrumbs(pathname: string, search: string): string[] {
   if (pathname === "/videos") return ["Users & Jobs", "Classes & PDFs"];
   if (pathname === "/placements") return ["Users & Jobs", "Job Applications"];
   if (pathname === "/colleges") return ["Overview", "Tutors"];
-  if (pathname === "/logs") return ["System", "Worker & Tutor Logs"];
+  if (pathname === "/logs") return ["System", "Employee & Tutor Logs"];
   if (pathname === "/profile") return tab === "security" ? ["Account", "Account Settings"] : ["Account", "My Profile"];
   return ["Workspace"];
 }
@@ -137,7 +137,7 @@ export function Header({
           { label: "Assignments", group: "Users & Jobs", to: "/assignments" },
           { label: "Classes & PDFs", group: "Users & Jobs", to: "/videos" },
           { label: "Job Applications", group: "Users & Jobs", to: "/placements" },
-          { label: "Worker & Tutor Logs", group: "System", to: "/logs" },
+          { label: "Employee & Tutor Logs", group: "System", to: "/logs" },
           { label: "Account Settings", group: "System", to: "/profile?tab=security" },
         ]
       : [

@@ -545,9 +545,16 @@ r.get("/worker-logs", requireRole(...deptLeaders), ah(async (req, res) => {
   }
 
   const [rawSessions, rawAudits] = await Promise.all([
-    WorkerSession.find(sq).sort({ loginAt: -1 }).limit(300).populate("user", "name email role").populate("collegeId", "name code"),
-    Audit.find(aq).sort({ createdAt: -1 }).limit(200).populate("actor", "name email role").populate("collegeId", "name code"),
+    WorkerSession.find(sq).sort({ loginAt: -1 }).limit(500).populate("user", "name email role").populate("collegeId", "name code"),
+    Audit.find(aq).sort({ createdAt: -1 }).limit(500).populate("actor", "name email role").populate("collegeId", "name code"),
   ]);
+
+  const tzOffsetMin = Number.isFinite(Number(req.query.tzOffsetMin)) ? Number(req.query.tzOffsetMin) : -330; // Default IST (+05:30)
+  const dayKeyOf = (d: Date | string) => {
+    const dt = new Date(d);
+    const shifted = new Date(dt.getTime() - tzOffsetMin * 60_000);
+    return shifted.toISOString().slice(0, 10);
+  };
 
   const nowMs = Date.now();
   const sessions = rawSessions.map((s: any) => {
@@ -562,6 +569,7 @@ r.get("/worker-logs", requireRole(...deptLeaders), ah(async (req, res) => {
       role: s.role,
       collegeName: s.collegeId?.name ?? "Platform",
       collegeCode: s.collegeId?.code ?? "-",
+      dateKey: dayKeyOf(s.loginAt),
       loginAt: s.loginAt,
       lastActiveAt: s.lastActiveAt,
       logoutAt: s.logoutAt,
@@ -574,7 +582,17 @@ r.get("/worker-logs", requireRole(...deptLeaders), ah(async (req, res) => {
     };
   });
 
+  const emailFilterRx = req.query.email ? new RegExp(String(req.query.email).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
+  const audits = rawAudits.filter((a: any) => !emailFilterRx || emailFilterRx.test(a.actor?.email || "") || emailFilterRx.test(a.actor?.name || ""));
+
   const byUser = new Map<string, any>();
+  const byDay = new Map<string, {
+    _id: string; date: string; totalLogins: number; userSet: Set<string>;
+    tutorSet: Set<string>; deviceSet: Set<string>; totalDurationSec: number;
+    firstLoginAt: Date; lastActivityAt: Date; activeSet: Set<string>; auditCount: number;
+  }>();
+  const byDayUser = new Map<string, any>();
+
   for (const s of sessions) {
     const k = s.userId || s.email;
     const prev = byUser.get(k);
@@ -600,20 +618,107 @@ r.get("/worker-logs", requireRole(...deptLeaders), ah(async (req, res) => {
       if (!prev.devices.includes(s.device)) prev.devices.push(s.device);
       if (s.status === "active") prev.activeNow = true;
     }
+
+    const dk = s.dateKey;
+    const endDt = new Date(s.logoutAt ?? s.lastActiveAt ?? s.loginAt);
+    const startDt = new Date(s.loginAt);
+    const dRec = byDay.get(dk);
+    if (!dRec) {
+      byDay.set(dk, {
+        _id: dk,
+        date: dk,
+        totalLogins: 1,
+        userSet: new Set([k]),
+        tutorSet: new Set([s.collegeName]),
+        deviceSet: new Set([s.device]),
+        totalDurationSec: s.durationSec,
+        firstLoginAt: startDt,
+        lastActivityAt: endDt,
+        activeSet: s.status === "active" ? new Set([k]) : new Set(),
+        auditCount: 0,
+      });
+    } else {
+      dRec.totalLogins += 1;
+      dRec.userSet.add(k);
+      dRec.tutorSet.add(s.collegeName);
+      dRec.deviceSet.add(s.device);
+      dRec.totalDurationSec += s.durationSec;
+      if (startDt < dRec.firstLoginAt) dRec.firstLoginAt = startDt;
+      if (endDt > dRec.lastActivityAt) dRec.lastActivityAt = endDt;
+      if (s.status === "active") dRec.activeSet.add(k);
+    }
+
+    const duk = `${dk}|${k}`;
+    const duPrev = byDayUser.get(duk);
+    if (!duPrev) {
+      byDayUser.set(duk, {
+        _id: duk,
+        date: dk,
+        userId: s.userId,
+        name: s.name,
+        email: s.email,
+        role: s.role,
+        collegeName: s.collegeName,
+        collegeCode: s.collegeCode,
+        loginCount: 1,
+        totalDurationSec: s.durationSec,
+        firstLoginAt: startDt,
+        lastSeenAt: endDt,
+        devices: [s.device],
+        ips: [s.ip],
+        activeNow: s.status === "active",
+      });
+    } else {
+      duPrev.loginCount += 1;
+      duPrev.totalDurationSec += s.durationSec;
+      if (startDt < duPrev.firstLoginAt) duPrev.firstLoginAt = startDt;
+      if (endDt > duPrev.lastSeenAt) duPrev.lastSeenAt = endDt;
+      if (!duPrev.devices.includes(s.device)) duPrev.devices.push(s.device);
+      if (s.ip && !duPrev.ips.includes(s.ip)) duPrev.ips.push(s.ip);
+      if (s.status === "active") duPrev.activeNow = true;
+    }
   }
 
-  const emailFilterRx = req.query.email ? new RegExp(String(req.query.email).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
-  const audits = rawAudits.filter((a: any) => !emailFilterRx || emailFilterRx.test(a.actor?.email || "") || emailFilterRx.test(a.actor?.name || ""));
+  for (const a of audits as any[]) {
+    if (!a.createdAt) continue;
+    const dk = dayKeyOf(a.createdAt);
+    const dRec = byDay.get(dk);
+    if (dRec) dRec.auditCount += 1;
+  }
+
+  const dailyReport = [...byDay.values()]
+    .map(d => ({
+      _id: d._id,
+      date: d.date,
+      totalLogins: d.totalLogins,
+      uniqueUsers: d.userSet.size,
+      activeNow: d.activeSet.size,
+      totalDurationSec: d.totalDurationSec,
+      avgDurationSec: d.totalLogins ? Math.round(d.totalDurationSec / d.totalLogins) : 0,
+      firstLoginAt: d.firstLoginAt,
+      lastActivityAt: d.lastActivityAt,
+      tutors: [...d.tutorSet],
+      devices: [...d.deviceSet],
+      auditCount: d.auditCount,
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const dailyEmployeeReport = [...byDayUser.values()].sort(
+    (a, b) => b.date.localeCompare(a.date) || b.totalDurationSec - a.totalDurationSec
+  );
 
   ok(res, {
     summary: [...byUser.values()],
     sessions,
     audits,
+    dailyReport,
+    dailyEmployeeReport,
     metrics: {
       totalLogins: sessions.length,
       uniqueAccounts: byUser.size,
       activeNow: [...byUser.values()].filter(x => x.activeNow).length,
       totalDurationSec: sessions.reduce((acc, s) => acc + s.durationSec, 0),
+      totalDays: dailyReport.length,
     },
   });
 }));

@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 import {
-  BarChart3, Bell, BookOpen, Briefcase, Building2,
+  BarChart3, BookOpen, Briefcase, Building2,
   CalendarClock, CheckCircle2, ClipboardCheck, ClipboardList, GraduationCap,
   Layers, LayoutDashboard, MonitorPlay, PanelLeftClose, PanelLeftOpen, PlayCircle,
   PlusCircle, Radio, Settings, Video, X, XCircle,
@@ -85,7 +85,6 @@ export function Sidebar({
           section: "SYSTEM",
           items: [
             ...(leader ? [{ to: "/logs", label: "Employee & Tutor Logs", icon: ClipboardList }] : []),
-            { to: "/?panel=notifications", label: "Notifications", icon: Bell },
             { to: "/profile", label: "Settings", icon: Settings },
           ],
         },

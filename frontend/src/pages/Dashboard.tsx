@@ -1,19 +1,19 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
-  AlertTriangle, Bell, Calendar, CheckCircle2, ExternalLink,
-  Plus, ShieldAlert, Trash2, Users, Video,
+  AlertTriangle, Calendar, CheckCircle2, ExternalLink,
+  Plus, ShieldAlert, Users, Video,
 } from "lucide-react";
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell,
   Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { get, send } from "../lib/api";
-import { isAdmin, isStaff, isSuperAdmin, useAuth } from "../lib/auth";
+import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
 import {
-  EmptyState, ErrorBox, LoadingSkeleton, Modal, StatusBadge, fmt,
-  useConfirm, useToast,
+  EmptyState, ErrorBox, LoadingSkeleton, StatusBadge, fmt,
+  useToast,
 } from "../components/ui";
 
 function greeting() {
@@ -25,11 +25,8 @@ function greeting() {
 
 export default function Dashboard() {
   const { me } = useAuth();
-  const qc = useQueryClient();
   const nav = useNavigate();
-  const [sp] = useSearchParams();
   const toast = useToast();
-  const { confirm } = useConfirm();
   const staff = isStaff(me?.role);
   const sa = isSuperAdmin(me?.role);
   const [collegeId, setCollegeId] = useState("");
@@ -37,19 +34,12 @@ export default function Dashboard() {
   const cf = sa && collegeId ? { collegeId } : undefined;
 
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ["dash", collegeId || "all"], queryFn: () => get("/admin/dashboard", cf) });
-  const notes = useQuery({ queryKey: ["notes"], queryFn: () => get("/admin/notifications"), enabled: staff });
   const sessions = useQuery({ queryKey: ["dash-sessions", collegeId || "all"], queryFn: () => get("/proctoring/sessions", cf), enabled: staff });
   const exams = useQuery({ queryKey: ["dash-exams", collegeId || "all"], queryFn: () => get("/examinations", { ...(cf ?? {}), pageSize: 100 }), enabled: staff });
   const interviews = useQuery({ queryKey: ["dash-interviews", collegeId || "all"], queryFn: () => get("/interviews", cf) });
   const events = useQuery({ queryKey: ["dash-events", collegeId || "all"], queryFn: () => get("/proctoring/events", { ...(cf ?? {}), pageSize: 50 }), enabled: staff });
   const recentUsers = useQuery({ queryKey: ["dash-users", collegeId || "all"], queryFn: () => get("/admin/users", { role: "student", ...(cf ?? {}), pageSize: 6 }), enabled: staff });
   const myExams = useQuery({ queryKey: ["my-exams"], queryFn: () => get("/examinations/available"), enabled: me?.role === "student" });
-
-  const [broadcastOpen, setBroadcastOpen] = useState(sp.get("panel") === "notifications");
-  useEffect(() => {
-    if (sp.get("panel") === "notifications") setBroadcastOpen(true);
-  }, [sp]);
-  const [n, setN] = useState({ title: "", body: "", role: "" });
 
   const analytics = useMemo(() => {
     const sessList: any[] = sessions.data ?? [];
@@ -129,30 +119,6 @@ export default function Dashboard() {
     }
   };
 
-  const sendNote = async () => {
-    if (!n.title.trim() || !n.body.trim()) {
-      toast.warning("Missing fields", "Enter both title and message.");
-      return;
-    }
-    try {
-      const r = await send("/admin/notifications", { title: n.title, body: n.body, role: n.role || undefined });
-      toast.success("Notification sent", `Delivered to ${r.sent} user(s).`);
-      setN({ title: "", body: "", role: "" });
-      setBroadcastOpen(false);
-      qc.invalidateQueries({ queryKey: ["notes"] });
-      qc.invalidateQueries({ queryKey: ["header-notes"] });
-    } catch (e: any) { toast.error("Send failed", e.message); }
-  };
-
-  const delNote = async (id: string) => {
-    const ok = await confirm({ variant: "delete", title: "Delete notification?", confirmLabel: "Delete" });
-    if (!ok) return;
-    await send(`/admin/notifications/${id}`, {}, "DELETE");
-    toast.success("Notification deleted");
-    qc.invalidateQueries({ queryKey: ["notes"] });
-    qc.invalidateQueries({ queryKey: ["header-notes"] });
-  };
-
   if (isLoading) {
     return (
       <div className="space-y-5">
@@ -193,11 +159,6 @@ export default function Dashboard() {
                 <option value="">All Tutors (Compare All)</option>
                 {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name} ({c.code})</option>)}
               </select>
-            )}
-            {isAdmin(me?.role) && (
-              <button type="button" className="btn-ghost" onClick={() => setBroadcastOpen(true)}>
-                <Bell size={14} /> Broadcast
-              </button>
             )}
             <Link to="/interviews?action=schedule" className="btn-ghost">
               <Video size={14} /> Schedule Interview
@@ -484,32 +445,6 @@ export default function Dashboard() {
             </div>
           </div>
         </div>
-
-        {/* Notifications Broadcast Modal */}
-        {broadcastOpen && isAdmin(me?.role) && (
-          <Modal title="Notifications & Broadcast" subtitle="Dispatch announcements and review sent items" onClose={() => setBroadcastOpen(false)} size="lg">
-            <div className="space-y-3">
-              <input className="input" placeholder="Notification title" value={n.title} onChange={e => setN({ ...n, title: e.target.value })} />
-              <textarea className="input h-20" placeholder="Announcement message…" value={n.body} onChange={e => setN({ ...n, body: e.target.value })} />
-              <div className="flex gap-2">
-                <select className="input flex-1" value={n.role} onChange={e => setN({ ...n, role: e.target.value })}>
-                  <option value="">{data.role === "super_admin" ? "All users across tutors" : "All tutor users"}</option>
-                  {data.role === "super_admin" && <option value="college_admin">Tutor Admins</option>}
-                  <option value="student">Users</option>
-                </select>
-                <button className="btn" onClick={sendNote}>Send</button>
-              </div>
-            </div>
-            <div className="max-h-56 space-y-2 overflow-y-auto border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
-              {(notes.data ?? []).map((x: any) => (
-                <div key={x._id} className="flex items-start justify-between gap-2 rounded-lg bg-zinc-50 p-2.5 text-xs dark:bg-zinc-900">
-                  <div><div className="font-semibold">{x.title}</div><div className="text-zinc-500">{x.body}</div></div>
-                  <button type="button" className="text-zinc-400 hover:text-red-600" onClick={() => delNote(x._id)}><Trash2 size={14} /></button>
-                </div>
-              ))}
-            </div>
-          </Modal>
-        )}
       </div>
     );
   }

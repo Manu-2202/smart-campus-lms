@@ -296,8 +296,8 @@ r.post("/:id/share-email", requireRole(...staff), ah(async (req, res) => {
 
   await EmailLog.create({
     collegeId: iv!.collegeId?._id ?? iv!.collegeId,
-    sentBy: req.user!.id,
-    recipients: [to],
+    ...(iv!.candidate ? { user: (iv!.candidate as any)._id ?? iv!.candidate } : {}),
+    to,
     subject,
     status,
     error: errorMsg,

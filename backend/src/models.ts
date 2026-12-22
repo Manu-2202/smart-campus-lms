@@ -616,17 +616,28 @@ const onlineClassSchema = new Schema({
   collegeId: { ...ref("College"), required: true, index: true },
   departmentId: { ...ref("Department"), index: true },
   title: { type: String, required: true },
+  subject: String,
   description: String,
+  instructions: String,
+  instructor: ref("User"),
+  instructorName: String,
+  instructorEmail: String,
   meetUrl: { type: String },
+  googleMeetUrl: String,
+  googleEventId: { type: String, select: false },
+  idempotencyKey: String,
   roomCode: { type: String, index: true },
   scheduledAt: { type: Date, required: true, index: true },
+  endTime: Date,
   durationMin: { type: Number, default: 60 },
   assignedUsers: [ref("User")],
-  status: { type: String, enum: ["scheduled", "live", "completed", "cancelled"], default: "scheduled" },
+  status: { type: String, enum: ["scheduled", "live", "completed", "cancelled"], default: "scheduled", index: true },
   createdBy: ref("User"),
   notifySentCount: { type: Number, default: 0 },
+  deletedAt: Date,
 }, T);
 onlineClassSchema.index({ collegeId: 1, scheduledAt: -1 });
+onlineClassSchema.index({ collegeId: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } });
 export const OnlineClass = model("OnlineClass", onlineClassSchema);
 
 export const QRRegistration = model("QRRegistration", new Schema({

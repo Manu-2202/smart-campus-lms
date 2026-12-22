@@ -1,18 +1,46 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
-  Calendar, Copy, Link2, MonitorPlay,
-  Share2, Users, Video,
+  AlertCircle, Calendar as CalendarIcon, CheckCircle2, ChevronLeft, ChevronRight,
+  Clock, Copy, Edit3, ExternalLink, List, Mail, MonitorPlay,
+  Plus, Share2, ShieldAlert, Users, Video,
 } from "lucide-react";
 import { get, send } from "../lib/api";
 import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
 import {
   DataTable, DropdownMenu, EmptyState, FormInput, Modal,
-  Page, SelectField, StatusBadge, ToggleSwitch, fmt,
+  Page, SelectField, StatusBadge, ToggleSwitch,
   useConfirm, useToast,
 } from "../components/ui";
 import { StudentAssigner } from "../components/StudentAssigner";
+
+type ClassTab = "all" | "create" | "upcoming" | "live" | "completed" | "cancelled";
+
+const fmtDate = (v?: string) =>
+  v ? new Date(v).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+
+const fmtTime = (v?: string) =>
+  v ? new Date(v).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "—";
+
+const toDateInput = (v?: string) => {
+  if (!v) return "";
+  const d = new Date(v);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+};
+
+const toTimeInput = (v?: string) => {
+  if (!v) return "";
+  const d = new Date(v);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(11, 16);
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  scheduled: "Scheduled",
+  live: "Live",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
 
 const STATUS_TONE: Record<string, "info" | "success" | "neutral" | "danger"> = {
   scheduled: "info",
@@ -21,72 +49,230 @@ const STATUS_TONE: Record<string, "info" | "success" | "neutral" | "danger"> = {
   cancelled: "danger",
 };
 
-const classJoinUrl = (c: any) => `${window.location.origin}/class/${c._id}`;
+const newIdempotencyKey = () =>
+  typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 export default function OnlineClasses() {
   const { me } = useAuth();
+  const [sp, setSp] = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
   const { confirm } = useConfirm();
   const staff = isStaff(me?.role);
   const sa = isSuperAdmin(me?.role);
 
-  const [collegeFilter, setCollegeFilter] = useState("");
+  const validTabs: ClassTab[] = staff
+    ? ["all", "create", "upcoming", "live", "completed", "cancelled"]
+    : ["all", "upcoming", "completed"];
+  const urlTab = sp.get("tab") as ClassTab | null;
+  const activeTab: ClassTab = urlTab && validTabs.includes(urlTab) ? urlTab : "all";
+  const setTab = (next: ClassTab) => setSp({ tab: next }, { replace: true });
+
   const colleges = useQuery({ queryKey: ["colleges"], queryFn: () => get("/colleges"), enabled: sa });
-  const activeCol = sa ? collegeFilter : (me?.collegeId ?? "");
+  const [collegeId, setCollegeId] = useState("");
+  const activeCol = sa ? collegeId : (me?.collegeId ?? "");
 
   const classes = useQuery({
-    queryKey: ["online-classes", staff ? activeCol : "mine"],
+    queryKey: ["online-classes", staff ? activeCol || "all" : "mine"],
     queryFn: () => get("/online-classes", staff && activeCol ? { collegeId: activeCol } : {}),
   });
 
-  const blank = {
-    title: "",
-    description: "",
-    scheduledAt: "",
-    durationMin: 60,
-    assignedUsers: [] as string[],
-    notifyUsers: true,
-  };
-  const [f, setF] = useState(blank);
-  const [busy, setBusy] = useState(false);
-  const [shareItem, setShareItem] = useState<any>(null);
-  const [editing, setEditing] = useState<any>(null);
+  const dashboard = useQuery({
+    queryKey: ["online-classes-dashboard", activeCol || "all"],
+    queryFn: () => get("/online-classes/dashboard", activeCol ? { collegeId: activeCol } : {}),
+    enabled: staff,
+  });
 
-  const copyClassLink = async (url: string, label = "Class join link copied") => {
+  const googleStatus = useQuery({
+    queryKey: ["google-meet-status"],
+    queryFn: () => get("/interviews/google/status"),
+    enabled: staff,
+  });
+
+  const studentsQuery = useQuery({
+    queryKey: ["oc-students", activeCol || "all"],
+    queryFn: () => get("/admin/users", { ...(activeCol ? { collegeId: activeCol } : {}), role: "student", pageSize: 300 }),
+    enabled: staff,
+  });
+
+  const blankForm = () => ({
+    title: "",
+    subject: "",
+    instructorName: me?.name ?? "",
+    instructorEmail: me?.email ?? "",
+    description: "",
+    date: "",
+    startTime: "",
+    endTime: "",
+    assignedUsers: [] as string[],
+    instructions: "",
+    notifyUsers: true,
+  });
+
+  const [f, setF] = useState<any>(blankForm);
+  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
+  const [formError, setFormError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const [viewMode, setViewMode] = useState<"table" | "calendar">("table");
+  const [calMonth, setCalMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [successClass, setSuccessClass] = useState<any>(null);
+  const [viewClass, setViewClass] = useState<any>(null);
+  const [editClass, setEditClass] = useState<any>(null);
+  const [enrollClass, setEnrollClass] = useState<any>(null);
+  const [enrollSelection, setEnrollSelection] = useState<string[]>([]);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [savingEnroll, setSavingEnroll] = useState(false);
+  const [sendingId, setSendingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (me && !f.instructorName && !f.instructorEmail) {
+      setF((p: any) => ({ ...p, instructorName: me.name ?? "", instructorEmail: me.email ?? "" }));
+    }
+  }, [me]);
+
+  const rows: any[] = classes.data ?? [];
+  const allStudents: any[] = studentsQuery.data ?? [];
+
+  // Build real student groups from actual DB departments/years so admins can bulk-add a group cleanly
+  const studentGroups = useMemo(() => {
+    const map = new Map<string, { label: string; ids: string[] }>();
+    for (const s of allStudents) {
+      const deptCode = s.departmentId?.code || s.departmentId?.name;
+      const yr = s.year ? `Year ${s.year}` : "";
+      if (deptCode || yr) {
+        const key = `${s.collegeId?._id ?? s.collegeId ?? ""}|${deptCode ?? ""}|${yr}`;
+        const colTag = sa && s.collegeId?.code ? `[${s.collegeId.code}] ` : "";
+        const label = `${colTag}${[deptCode, yr].filter(Boolean).join(" · ")}`;
+        const entry = map.get(key) ?? { label, ids: [] };
+        entry.ids.push(s._id);
+        map.set(key, entry);
+      }
+    }
+    return [...map.values()].filter(g => g.ids.length > 0).slice(0, 8);
+  }, [allStudents, sa]);
+
+  const counts = useMemo(() => ({
+    all: rows.length,
+    upcoming: rows.filter(r => r.status === "scheduled").length,
+    live: rows.filter(r => r.status === "live").length,
+    completed: rows.filter(r => r.status === "completed").length,
+    cancelled: rows.filter(r => r.status === "cancelled").length,
+  }), [rows]);
+
+  const filteredRows = useMemo(() => {
+    if (activeTab === "upcoming") return rows.filter(r => r.status === "scheduled");
+    if (activeTab === "live") return rows.filter(r => r.status === "live");
+    if (activeTab === "completed") return rows.filter(r => r.status === "completed");
+    if (activeTab === "cancelled") return rows.filter(r => r.status === "cancelled");
+    return rows;
+  }, [rows, activeTab]);
+
+  const meetUrlOf = (c: any) => c?.googleMeetUrl || c?.meetUrl || "";
+
+  const copyMeetUrl = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
-      toast.success(label, url);
+      toast.success("Google Meet link copied", url);
     } catch {
-      toast.info("Copy this link", url);
+      toast.info("Copy Google Meet link", url);
     }
   };
 
-  const createClass = async () => {
-    if (!sa && !activeCol) { toast.warning("Select a tutor", "Choose a tutor before creating a class."); return; }
-    if (!f.title.trim()) { toast.warning("Class title required", "Enter the online class topic."); return; }
-    if (!f.scheduledAt) { toast.warning("Schedule required", "Choose the class start date and time."); return; }
+  const shareInviteText = async (c: any) => {
+    const url = meetUrlOf(c);
+    const text = [
+      `Online Class: ${c.title}`,
+      c.subject ? `Subject: ${c.subject}` : "",
+      c.instructorName ? `Instructor: ${c.instructorName}` : "",
+      `Date: ${fmtDate(c.scheduledAt)}`,
+      `Time: ${fmtTime(c.scheduledAt)}${c.endTime ? ` – ${fmtTime(c.endTime)}` : ""}`,
+      url ? `Google Meet Link: ${url}` : "",
+    ].filter(Boolean).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Class invitation copied", "Share it directly with enrolled students.");
+    } catch {
+      toast.info("Class invitation", text);
+    }
+  };
+
+  const sendEmailInvites = async (c: any) => {
+    setSendingId(c._id);
+    try {
+      const res = await send(`/online-classes/${c._id}/share-email`, {});
+      if (res?.emailSent > 0) {
+        toast.success("Email invitations sent", `Delivered to ${res.emailSent} student(s).`);
+      } else if (res?.emailSkipped > 0) {
+        toast.info("In-app invitations sent", `Queued for ${res.recipients} student(s). Configure RESEND_API_KEY in .env for email delivery.`);
+      } else {
+        toast.info("Invitations processed", `${res?.recipients ?? 0} recipient(s) notified.`);
+      }
+    } catch (e: any) {
+      toast.error("Invitation failed", e?.message || "Could not send email invitations");
+    } finally {
+      setSendingId(null);
+    }
+  };
+
+  const openNewClassModal = () => {
+    setF(blankForm());
+    setFormError("");
+    setIdempotencyKey(newIdempotencyKey());
+    setCreateModalOpen(true);
+  };
+
+  const submitCreateClass = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (busy) return;
+    setFormError("");
+
+    if (!f.title.trim() || f.title.trim().length < 2) { setFormError("Please enter a class title (at least 2 characters)."); return; }
+    if (!f.subject.trim()) { setFormError("Please enter the subject."); return; }
+    if (!f.instructorName.trim()) { setFormError("Please enter the instructor name."); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.instructorEmail.trim())) { setFormError("Please enter a valid instructor email address."); return; }
+    if (!f.date || !f.startTime || !f.endTime) { setFormError("Please choose the class date, start time, and end time."); return; }
+
+    const startDt = new Date(`${f.date}T${f.startTime}`);
+    const endDt = new Date(`${f.date}T${f.endTime}`);
+    if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime())) { setFormError("Invalid class date or time."); return; }
+    if (endDt <= startDt) { setFormError("End time must be after start time."); return; }
 
     setBusy(true);
     try {
       const res = await send("/online-classes", {
         ...(activeCol ? { collegeId: activeCol } : {}),
+        createGoogleMeet: true,
+        idempotencyKey,
         title: f.title.trim(),
+        subject: f.subject.trim(),
+        instructorName: f.instructorName.trim(),
+        instructorEmail: f.instructorEmail.trim().toLowerCase(),
         description: f.description.trim() || undefined,
-        scheduledAt: new Date(f.scheduledAt).toISOString(),
-        durationMin: Number(f.durationMin || 60),
+        instructions: f.instructions.trim() || undefined,
+        scheduledAt: startDt.toISOString(),
+        endTime: endDt.toISOString(),
         assignedUsers: f.assignedUsers,
-        notifyUsers: f.notifyUsers,
+        notifyUsers: !!f.notifyUsers,
       });
-      toast.success(
-        "Online class created",
-        `Live classroom link generated for ${res.recipients ?? 0} user(s)${res.emailSent ? ` · ${res.emailSent} email(s) sent` : ""}.`
-      );
-      setShareItem(res.item);
-      setF(blank);
+
+      setCreateModalOpen(false);
+      setF(blankForm());
+      setIdempotencyKey(newIdempotencyKey());
+      setSuccessClass(res.item);
+      if (activeTab === "create") setTab("all");
       qc.invalidateQueries({ queryKey: ["online-classes"] });
-    } catch (e: any) {
-      toast.error("Create failed", e?.message || "Could not create online class");
+      qc.invalidateQueries({ queryKey: ["online-classes-dashboard"] });
+    } catch (err: any) {
+      setFormError(err?.message || "Could not create Google Meet online class.");
     } finally {
       setBusy(false);
     }
@@ -94,283 +280,1063 @@ export default function OnlineClasses() {
 
   const setStatus = async (c: any, status: string) => {
     try {
-      await send(`/online-classes/${c._id}`, { status }, "PATCH");
-      toast.success("Status updated", `Marked as ${status}.`);
+      if (status === "cancelled") {
+        const ok = await confirm({
+          variant: "warning",
+          title: `Cancel "${c.title}"?`,
+          description: "Class status will become Cancelled and its Google Calendar conference will be cancelled.",
+          confirmLabel: "Cancel Class",
+        });
+        if (!ok) return;
+        await send(`/online-classes/${c._id}/cancel`, {}, "PATCH");
+      } else {
+        await send(`/online-classes/${c._id}`, { status }, "PATCH");
+      }
+      toast.success("Class status updated", `Marked as ${STATUS_LABEL[status] ?? status}.`);
       qc.invalidateQueries({ queryKey: ["online-classes"] });
-    } catch (e: any) { toast.error("Update failed", e.message); }
+      qc.invalidateQueries({ queryKey: ["online-classes-dashboard"] });
+    } catch (e: any) {
+      toast.error("Status update failed", e?.message);
+    }
   };
 
-  const saveEdit = async () => {
-    if (!editing) return;
+  const openEditModal = (c: any) => {
+    const endFallback = c.endTime || new Date(new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000).toISOString();
+    setEditClass({
+      _id: c._id,
+      title: c.title ?? "",
+      subject: c.subject ?? "",
+      instructorName: c.instructorName ?? c.instructor?.name ?? "",
+      instructorEmail: c.instructorEmail ?? c.instructor?.email ?? "",
+      description: c.description ?? "",
+      instructions: c.instructions ?? "",
+      date: toDateInput(c.scheduledAt),
+      startTime: toTimeInput(c.scheduledAt),
+      endTime: toTimeInput(endFallback),
+      status: c.status ?? "scheduled",
+    });
+  };
+
+  const saveEdit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!editClass || savingEdit) return;
+    const startDt = new Date(`${editClass.date}T${editClass.startTime}`);
+    const endDt = new Date(`${editClass.date}T${editClass.endTime}`);
+    if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime()) || endDt <= startDt) {
+      toast.warning("Invalid schedule", "End time must be after start time.");
+      return;
+    }
+    setSavingEdit(true);
     try {
-      await send(`/online-classes/${editing._id}`, {
-        title: editing.title,
-        description: editing.description || undefined,
-        scheduledAt: new Date(editing.scheduledAt).toISOString(),
-        durationMin: Number(editing.durationMin || 60),
-        status: editing.status,
+      await send(`/online-classes/${editClass._id}`, {
+        title: editClass.title.trim(),
+        subject: editClass.subject.trim() || undefined,
+        instructorName: editClass.instructorName.trim() || undefined,
+        instructorEmail: editClass.instructorEmail.trim() || undefined,
+        description: editClass.description.trim() || undefined,
+        instructions: editClass.instructions.trim() || undefined,
+        scheduledAt: startDt.toISOString(),
+        endTime: endDt.toISOString(),
+        status: editClass.status,
       }, "PATCH");
-      toast.success("Online class updated");
-      setEditing(null);
+      toast.success("Class updated", "Changes saved and synced with the existing Google Meet event.");
+      setEditClass(null);
       qc.invalidateQueries({ queryKey: ["online-classes"] });
-    } catch (e: any) { toast.error("Save failed", e.message); }
+      qc.invalidateQueries({ queryKey: ["online-classes-dashboard"] });
+    } catch (err: any) {
+      toast.error("Update failed", err?.message || "Could not update online class");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const openEnrollModal = (c: any) => {
+    setEnrollClass(c);
+    setEnrollSelection((c.assignedUsers ?? []).map((u: any) => typeof u === "string" ? u : u._id));
+  };
+
+  const saveEnrollments = async () => {
+    if (!enrollClass || savingEnroll) return;
+    setSavingEnroll(true);
+    try {
+      const updated = await send(`/online-classes/${enrollClass._id}/enroll`, { studentIds: enrollSelection, mode: "replace" });
+      toast.success("Enrollments updated", `${enrollSelection.length} student(s) assigned to "${enrollClass.title}".`);
+      setEnrollClass(updated);
+      qc.invalidateQueries({ queryKey: ["online-classes"] });
+      qc.invalidateQueries({ queryKey: ["online-classes-dashboard"] });
+      setEnrollClass(null);
+    } catch (e: any) {
+      toast.error("Enrollment update failed", e?.message);
+    } finally {
+      setSavingEnroll(false);
+    }
   };
 
   const delClass = async (c: any) => {
-    const ok = await confirm({ variant: "delete", title: `Delete "${c.title}"?`, description: "This permanently removes the online class.", confirmLabel: "Delete Class" });
+    const ok = await confirm({
+      variant: "delete",
+      title: `Delete "${c.title}"?`,
+      description: "This removes the online class and cancels its Google Calendar event.",
+      confirmLabel: "Delete Class",
+    });
     if (!ok) return;
-    await send(`/online-classes/${c._id}`, {}, "DELETE");
-    toast.success("Online class deleted");
-    qc.invalidateQueries({ queryKey: ["online-classes"] });
+    try {
+      await send(`/online-classes/${c._id}`, {}, "DELETE");
+      toast.success("Online class deleted");
+      if (viewClass?._id === c._id) setViewClass(null);
+      qc.invalidateQueries({ queryKey: ["online-classes"] });
+      qc.invalidateQueries({ queryKey: ["online-classes-dashboard"] });
+    } catch (e: any) {
+      toast.error("Delete failed", e?.message);
+    }
   };
 
-  const rows: any[] = classes.data ?? [];
+  const connectGoogleOAuth = async () => {
+    try {
+      const res = await get("/interviews/google/auth-url");
+      if (res?.url) window.location.href = res.url;
+    } catch (e: any) {
+      toast.error("Google OAuth unavailable", e?.message || "Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in backend .env");
+    }
+  };
+
+  const calendarDays = useMemo(() => {
+    const year = calMonth.getFullYear();
+    const month = calMonth.getMonth();
+    const firstDay = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: Array<{ day: number | null; items: any[] }> = [];
+    for (let i = 0; i < firstDay; i++) cells.push({ day: null, items: [] });
+    for (let d = 1; d <= daysInMonth; d++) {
+      const items = filteredRows.filter(c => {
+        const dt = new Date(c.scheduledAt);
+        return dt.getFullYear() === year && dt.getMonth() === month && dt.getDate() === d;
+      });
+      cells.push({ day: d, items });
+    }
+    return cells;
+  }, [calMonth, filteredRows]);
+
+  const gConf = googleStatus.data;
+  const dash = dashboard.data;
+
+  const renderCreateForm = (insideModal: boolean) => (
+    <form onSubmit={submitCreateClass} className="space-y-4">
+      {!gConf?.configured && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600" />
+          <div className="space-y-1">
+            <div className="font-semibold">Google Calendar / Meet API requires authentication</div>
+            <p className="text-amber-800/90 dark:text-amber-300/90">
+              Online Classes share the same Google Calendar OAuth connection as Virtual Interviews.{" "}
+              <button type="button" onClick={() => setSetupOpen(true)} className="font-semibold underline">
+                Open Google Meet Setup
+              </button>
+            </p>
+          </div>
+        </div>
+      )}
+
+      {formError && (
+        <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+          <ShieldAlert size={15} className="mt-0.5 shrink-0" />
+          <span>{formError}</span>
+        </div>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <FormInput
+          label="Class Title *"
+          placeholder="e.g. Dynamic Programming Live Workshop"
+          value={f.title}
+          onChange={e => setF((p: any) => ({ ...p, title: e.target.value }))}
+        />
+        <FormInput
+          label="Subject *"
+          placeholder="e.g. Data Structures & Algorithms"
+          value={f.subject}
+          onChange={e => setF((p: any) => ({ ...p, subject: e.target.value }))}
+        />
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <FormInput
+          label="Instructor Name *"
+          placeholder="e.g. Dr. Ramesh Kumar"
+          value={f.instructorName}
+          onChange={e => setF((p: any) => ({ ...p, instructorName: e.target.value }))}
+        />
+        <FormInput
+          label="Instructor Email *"
+          type="email"
+          placeholder="e.g. instructor@college.edu"
+          value={f.instructorEmail}
+          onChange={e => setF((p: any) => ({ ...p, instructorEmail: e.target.value }))}
+        />
+      </div>
+
+      <div>
+        <label className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Class Description</label>
+        <textarea
+          className="input h-16"
+          placeholder="Topics covered, learning objectives, and session agenda…"
+          value={f.description}
+          onChange={e => setF((p: any) => ({ ...p, description: e.target.value }))}
+        />
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <FormInput
+          label="Class Date *"
+          type="date"
+          value={f.date}
+          onChange={e => setF((p: any) => ({ ...p, date: e.target.value }))}
+        />
+        <FormInput
+          label="Start Time *"
+          type="time"
+          value={f.startTime}
+          onChange={e => setF((p: any) => ({ ...p, startTime: e.target.value }))}
+        />
+        <FormInput
+          label="End Time *"
+          type="time"
+          value={f.endTime}
+          onChange={e => setF((p: any) => ({ ...p, endTime: e.target.value }))}
+        />
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            Select Students or Student Groups ({f.assignedUsers.length} selected · leave empty for all tutor students)
+          </label>
+          {studentGroups.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {studentGroups.map((g, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => setF((p: any) => ({ ...p, assignedUsers: [...new Set([...p.assignedUsers, ...g.ids])] }))}
+                  className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-medium text-zinc-700 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                >
+                  + {g.label} ({g.ids.length})
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <StudentAssigner
+          selected={f.assignedUsers}
+          onChange={ids => setF((p: any) => ({ ...p, assignedUsers: ids }))}
+          collegeId={activeCol || undefined}
+          maxHeight="max-h-36"
+        />
+      </div>
+
+      <div>
+        <label className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+          Additional Instructions (optional)
+        </label>
+        <textarea
+          className="input h-14"
+          placeholder="Join 5 minutes early, keep microphone muted during lecture…"
+          value={f.instructions}
+          onChange={e => setF((p: any) => ({ ...p, instructions: e.target.value }))}
+        />
+      </div>
+
+      <ToggleSwitch
+        label="Send Student Invitations & Notifications"
+        description="Automatically deliver the Google Meet joining link to enrolled students."
+        checked={!!f.notifyUsers}
+        onChange={v => setF((p: any) => ({ ...p, notifyUsers: v }))}
+      />
+
+      <div className="flex items-center justify-end gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
+        {insideModal && (
+          <button type="button" className="btn-ghost text-xs" disabled={busy} onClick={() => setCreateModalOpen(false)}>
+            Cancel
+          </button>
+        )}
+        <button type="submit" className="btn text-xs" disabled={busy}>
+          <Video size={14} />
+          {busy ? "Creating Google Meet Class…" : "Create Google Meet Class"}
+        </button>
+      </div>
+    </form>
+  );
 
   return (
     <Page
       title="Online Classes"
-      subtitle={staff
-        ? "Create live video classes with auto-generated room links, invite selected users, or copy the link to share"
-        : "Your scheduled live video classes"}
+      subtitle={
+        staff
+          ? "Schedule Google Meet classes, manage student enrollments, and monitor class status"
+          : "View your enrolled online classes and join live Google Meet sessions"
+      }
       actions={
-        sa ? (
-          <select className="input !w-52 text-xs" value={collegeFilter} onChange={e => { setCollegeFilter(e.target.value); setF(p => ({ ...p, assignedUsers: [] })); }}>
-            <option value="">All Tutors / Colleges</option>
-            {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name} ({c.code})</option>)}
-          </select>
-        ) : undefined
+        <div className="flex flex-wrap items-center gap-2">
+          {sa && (
+            <select
+              className="input !w-44 text-xs"
+              value={collegeId}
+              onChange={e => { setCollegeId(e.target.value); setF((p: any) => ({ ...p, assignedUsers: [] })); }}
+            >
+              <option value="">All Tutors</option>
+              {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name}</option>)}
+            </select>
+          )}
+          {staff && (
+            <button
+              type="button"
+              onClick={() => setSetupOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                gConf?.configured
+                  ? "border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300"
+                  : "border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100/70 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300"
+              }`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${gConf?.configured ? "bg-emerald-500" : "bg-amber-500"}`} />
+              {gConf?.configured ? "Google Meet Connected" : "Google Setup"}
+            </button>
+          )}
+          {staff && activeTab !== "create" && (
+            <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-[#111114]">
+              <button
+                type="button"
+                onClick={() => setViewMode("table")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${viewMode === "table" ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900" : "text-zinc-500"}`}
+              >
+                <List size={12} /> Table
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("calendar")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${viewMode === "calendar" ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900" : "text-zinc-500"}`}
+              >
+                <CalendarIcon size={12} /> Calendar
+              </button>
+            </div>
+          )}
+          {staff && (
+            <button type="button" className="btn text-xs" onClick={openNewClassModal}>
+              <Plus size={15} /> Create New Class
+            </button>
+          )}
+        </div>
       }
     >
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+        {(staff
+          ? [
+              { id: "all", label: "All Classes", count: counts.all },
+              { id: "create", label: "Create New Class" },
+              { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
+              { id: "live", label: "Live Classes", count: counts.live },
+              { id: "completed", label: "Completed Classes", count: counts.completed },
+              { id: "cancelled", label: "Cancelled Classes", count: counts.cancelled },
+            ]
+          : [
+              { id: "all", label: "Enrolled Classes", count: counts.all },
+              { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
+              { id: "completed", label: "Completed Classes", count: counts.completed },
+            ]
+        ).map((t: any) => {
+          const active = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                active
+                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+              }`}
+            >
+              <span>{t.label}</span>
+              {typeof t.count === "number" && (
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                  active ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900" : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                }`}>
+                  {t.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Staff View */}
       {staff ? (
-        <div className="grid gap-5 lg:grid-cols-12">
-          {/* Create Class & Select Users */}
-          <div className="card lg:col-span-5 space-y-3.5 h-fit">
-            <div className="flex items-center gap-2.5">
-              <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60">
+        activeTab === "create" ? (
+          <div className="mx-auto max-w-3xl card">
+            <div className="mb-4 flex items-center gap-2.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+              <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
                 <MonitorPlay size={18} />
               </div>
               <div>
-                <h3 className="font-semibold">Create Online Class</h3>
-                <p className="text-xs text-slate-500">Auto-creates a live classroom link + targeted invites</p>
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">Create New Online Class</h2>
+                <p className="text-xs text-zinc-500">Creates a Google Calendar conference and shares the Google Meet link with enrolled students.</p>
               </div>
             </div>
-
-            <FormInput
-              label="Class Title *"
-              placeholder="e.g. DSA Live Doubt Session"
-              value={f.title}
-              onChange={e => setF({ ...f, title: e.target.value })}
-            />
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <FormInput label="Start Date & Time *" type="datetime-local" value={f.scheduledAt} onChange={e => setF({ ...f, scheduledAt: e.target.value })} />
-              <FormInput label="Duration (min)" type="number" min={5} max={480} value={f.durationMin} onChange={e => setF({ ...f, durationMin: Number(e.target.value) })} />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Agenda / Notes (optional)</label>
-              <textarea className="input h-16" placeholder="Topics, prerequisites, or instructions…" value={f.description} onChange={e => setF({ ...f, description: e.target.value })} />
-            </div>
-
-            <div>
-              <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-                Select Specific Users (search by name, email, or tutor/college name to add all members)
-              </div>
-              <StudentAssigner
-                selected={f.assignedUsers}
-                onChange={ids => setF({ ...f, assignedUsers: ids })}
-                collegeId={activeCol || undefined}
-                maxHeight="max-h-36"
-              />
-            </div>
-
-            <ToggleSwitch
-              label="Send Notification & Email"
-              description="Deliver the live classroom link directly to selected users"
-              checked={f.notifyUsers}
-              onChange={v => setF({ ...f, notifyUsers: v })}
-            />
-
-            <button type="button" className="btn w-full" disabled={busy} onClick={createClass}>
-              {busy ? "Creating Classroom…" : `Create Class & Share Link (${f.assignedUsers.length ? `${f.assignedUsers.length} User(s)` : "All Users"})`}
-            </button>
+            {renderCreateForm(false)}
           </div>
+        ) : (
+          <div className="space-y-5">
+            {/* Real-Backend Dashboard Strip */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              {[
+                { label: "Total Classes", value: dash?.total ?? counts.all },
+                { label: "Upcoming Classes", value: dash?.upcoming ?? counts.upcoming },
+                { label: "Live Classes", value: dash?.live ?? counts.live },
+                { label: "Completed Classes", value: dash?.completed ?? counts.completed },
+                { label: "Cancelled Classes", value: dash?.cancelled ?? counts.cancelled },
+                { label: "Enrolled Students", value: dash?.totalEnrolledStudents ?? 0 },
+              ].map(m => (
+                <div key={m.label} className="rounded-xl border border-zinc-200/80 bg-white px-3.5 py-3 dark:border-zinc-800 dark:bg-[#111114]">
+                  <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{m.label}</div>
+                  <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-900 dark:text-white">{m.value}</div>
+                </div>
+              ))}
+            </div>
 
-          {/* Scheduled Online Classes Table */}
-          <div className="lg:col-span-7">
-            <DataTable
-              rows={rows}
-              rowKey={(c: any) => c._id}
-              loading={classes.isLoading}
-              searchPlaceholder="Search class title, tutor, or user…"
-              searchValue={(c: any) => `${c.title} ${c.collegeId?.name ?? ""}`}
-              emptyText="No online classes created yet"
-              columns={[
-                {
-                  key: "title",
-                  label: "Class & Schedule",
-                  sortValue: (c: any) => c.scheduledAt,
-                  render: (c: any) => (
-                    <div>
-                      <div className="font-semibold text-zinc-900 dark:text-white">{c.title}</div>
-                      <div className="text-xs text-zinc-500 flex items-center gap-1.5 mt-0.5">
-                        <Calendar size={11} /> {fmt(c.scheduledAt)} · {c.durationMin}m
-                      </div>
-                      {c.collegeId?.name && <div className="text-[11px] text-zinc-400">{c.collegeId.name}</div>}
-                    </div>
-                  ),
-                },
-                {
-                  key: "audience",
-                  label: "Shared With",
-                  render: (c: any) => (
-                    <div className="text-xs">
-                      <span className="inline-flex items-center gap-1 font-medium">
-                        <Users size={12} className="text-indigo-500" />
-                        {c.assignedUsers?.length ? `${c.assignedUsers.length} Selected User(s)` : "All Tutor Users"}
-                      </span>
-                      {c.assignedUsers?.length > 0 && (
-                        <div className="text-[11px] text-zinc-400 truncate max-w-40">
-                          {c.assignedUsers.map((u: any) => u.name).join(", ")}
+            {activeTab === "all" && ((dash?.upcomingSchedule?.length ?? 0) > 0 || (dash?.recentActivity?.length ?? 0) > 0) && (
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div className="rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
+                  <div className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-zinc-500">Upcoming Schedule</div>
+                  <div className="space-y-2">
+                    {(dash?.upcomingSchedule ?? []).slice(0, 4).map((c: any) => (
+                      <button
+                        key={c._id}
+                        type="button"
+                        onClick={() => setViewClass(c)}
+                        className="flex w-full items-center justify-between rounded-lg border border-zinc-100 bg-zinc-50/70 px-3 py-2 text-left text-xs transition hover:border-zinc-200 dark:border-zinc-800/80 dark:bg-zinc-900/50"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-zinc-900 dark:text-white">{c.title}</div>
+                          <div className="text-[11px] text-zinc-500">
+                            {c.instructorName || "Instructor"} · {fmtDate(c.scheduledAt)} · {fmtTime(c.scheduledAt)}
+                          </div>
                         </div>
+                        <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
+                  <div className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-zinc-500">Recent Class Activity</div>
+                  <div className="space-y-2">
+                    {(dash?.recentActivity ?? []).slice(0, 4).map((c: any) => (
+                      <div
+                        key={c._id}
+                        className="flex items-center justify-between rounded-lg border border-zinc-100 bg-zinc-50/70 px-3 py-2 text-xs dark:border-zinc-800/80 dark:bg-zinc-900/50"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-zinc-900 dark:text-white">{c.title}</div>
+                          <div className="text-[11px] text-zinc-500">
+                            {c.subject ? `${c.subject} · ` : ""}{c.assignedUsers?.length ? `${c.assignedUsers.length} enrolled` : "Open to tutor"}
+                          </div>
+                        </div>
+                        <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {viewMode === "table" ? (
+              <DataTable
+                rows={filteredRows}
+                rowKey={(c: any) => c._id}
+                loading={classes.isLoading}
+                pageSize={10}
+                searchPlaceholder="Search class title, subject, instructor, or Meet link…"
+                searchValue={(c: any) =>
+                  `${c.title ?? ""} ${c.subject ?? ""} ${c.instructorName ?? c.instructor?.name ?? ""} ${c.instructorEmail ?? ""} ${meetUrlOf(c)}`
+                }
+                emptyText="No online classes match this view"
+                columns={[
+                  {
+                    key: "title",
+                    label: "Class Title",
+                    sortValue: (c: any) => c.title ?? "",
+                    render: (c: any) => (
+                      <div className="max-w-xs">
+                        <div className="truncate font-semibold text-zinc-900 dark:text-white">{c.title}</div>
+                        {c.collegeId?.name && <div className="text-[11px] text-zinc-400">{c.collegeId.name}</div>}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "subject",
+                    label: "Subject",
+                    sortValue: (c: any) => c.subject ?? "",
+                    render: (c: any) => <span className="text-xs text-zinc-700 dark:text-zinc-300">{c.subject || "—"}</span>,
+                  },
+                  {
+                    key: "instructor",
+                    label: "Instructor",
+                    render: (c: any) => (
+                      <div className="text-xs">
+                        <div className="font-medium text-zinc-900 dark:text-white">{c.instructorName || c.instructor?.name || "—"}</div>
+                        <div className="text-[11px] text-zinc-500">{c.instructorEmail || c.instructor?.email || ""}</div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "date",
+                    label: "Date",
+                    sortValue: (c: any) => new Date(c.scheduledAt).getTime(),
+                    render: (c: any) => <span className="whitespace-nowrap text-xs">{fmtDate(c.scheduledAt)}</span>,
+                  },
+                  {
+                    key: "start",
+                    label: "Start",
+                    render: (c: any) => <span className="whitespace-nowrap text-xs tabular-nums">{fmtTime(c.scheduledAt)}</span>,
+                  },
+                  {
+                    key: "end",
+                    label: "End",
+                    render: (c: any) => {
+                      const end = c.endTime || new Date(new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000).toISOString();
+                      return <span className="whitespace-nowrap text-xs tabular-nums">{fmtTime(end)}</span>;
+                    },
+                  },
+                  {
+                    key: "enrolled",
+                    label: "Enrolled",
+                    sortValue: (c: any) => c.assignedUsers?.length ?? 0,
+                    render: (c: any) => (
+                      <button
+                        type="button"
+                        onClick={() => openEnrollModal(c)}
+                        className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-2 py-0.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+                      >
+                        <Users size={12} className="text-indigo-500" />
+                        {c.assignedUsers?.length ? c.assignedUsers.length : "All"}
+                      </button>
+                    ),
+                  },
+                  {
+                    key: "meet",
+                    label: "Google Meet Link",
+                    render: (c: any) => {
+                      const url = meetUrlOf(c);
+                      if (!url) return <span className="text-xs text-zinc-400">—</span>;
+                      return (
+                        <div className="flex items-center gap-1">
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex max-w-[175px] items-center gap-1 truncate rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                          >
+                            <Video size={11} className="shrink-0" />
+                            <span className="truncate">{url.replace("https://", "")}</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => copyMeetUrl(url)}
+                            className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800"
+                            title="Copy Meet Link"
+                          >
+                            <Copy size={12} />
+                          </button>
+                        </div>
+                      );
+                    },
+                  },
+                  {
+                    key: "status",
+                    label: "Status",
+                    sortValue: (c: any) => c.status,
+                    render: (c: any) => <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />,
+                  },
+                  {
+                    key: "actions",
+                    label: "Actions",
+                    className: "text-right",
+                    render: (c: any) => {
+                      const closed = c.status === "completed" || c.status === "cancelled";
+                      const url = meetUrlOf(c);
+                      return (
+                        <div className="flex items-center justify-end gap-1">
+                          {!closed && url && (
+                            <a href={url} target="_blank" rel="noopener noreferrer" className="btn !px-2.5 !py-1 text-xs">
+                              <ExternalLink size={12} /> Join
+                            </a>
+                          )}
+                          <DropdownMenu
+                            actions={[
+                              { label: "View Details", onClick: () => setViewClass(c) },
+                              { label: "Edit Class", onClick: () => openEditModal(c) },
+                              { label: "Manage Students", onClick: () => openEnrollModal(c) },
+                              ...(url ? [{ label: "Copy Meet Link", onClick: () => copyMeetUrl(url) }] : []),
+                              { label: "Share Class", onClick: () => shareInviteText(c) },
+                              ...(url && !closed ? [{
+                                label: sendingId === c._id ? "Sending…" : "Send Email Invitation",
+                                onClick: () => sendEmailInvites(c),
+                              }] : []),
+                              ...(c.status === "scheduled" ? [{ label: "Mark Live", onClick: () => setStatus(c, "live") }] : []),
+                              ...(!closed ? [
+                                { label: "Mark Completed", onClick: () => setStatus(c, "completed") },
+                                { label: "Cancel Class", danger: true, onClick: () => setStatus(c, "cancelled") },
+                              ] : []),
+                              { label: "Delete", danger: true, onClick: () => delClass(c) },
+                            ]}
+                          />
+                        </div>
+                      );
+                    },
+                  },
+                ]}
+              />
+            ) : (
+              /* Calendar Schedule View */
+              <div className="rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
+                <div className="mb-4 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">
+                    {calMonth.toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
+                  </h3>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      className="btn-ghost !p-1.5"
+                      onClick={() => setCalMonth(m => new Date(m.getFullYear(), m.getMonth() - 1, 1))}
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost !py-1 !px-2 text-xs"
+                      onClick={() => setCalMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost !p-1.5"
+                      onClick={() => setCalMonth(m => new Date(m.getFullYear(), m.getMonth() + 1, 1))}
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold uppercase text-zinc-400 pb-2">
+                  {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(d => <div key={d}>{d}</div>)}
+                </div>
+                <div className="grid grid-cols-7 gap-1">
+                  {calendarDays.map((cell, i) => (
+                    <div
+                      key={i}
+                      className={`min-h-24 rounded-lg border p-1.5 text-left ${
+                        cell.day
+                          ? "border-zinc-200/70 bg-zinc-50/40 dark:border-zinc-800 dark:bg-zinc-900/30"
+                          : "border-transparent"
+                      }`}
+                    >
+                      {cell.day && (
+                        <>
+                          <div className="mb-1 text-[11px] font-semibold text-zinc-500">{cell.day}</div>
+                          <div className="space-y-1">
+                            {cell.items.map((c: any) => (
+                              <button
+                                key={c._id}
+                                type="button"
+                                onClick={() => setViewClass(c)}
+                                className="block w-full truncate rounded bg-indigo-50 px-1.5 py-0.5 text-left text-[10px] font-medium text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:text-indigo-300"
+                                title={`${fmtTime(c.scheduledAt)} · ${c.title}`}
+                              >
+                                {fmtTime(c.scheduledAt)} {c.title}
+                              </button>
+                            ))}
+                          </div>
+                        </>
                       )}
                     </div>
-                  ),
-                },
-                {
-                  key: "status",
-                  label: "Status",
-                  render: (c: any) => <StatusBadge label={c.status} tone={STATUS_TONE[c.status] ?? "info"} />,
-                },
-                {
-                  key: "actions",
-                  label: "Classroom",
-                  className: "text-right",
-                  render: (c: any) => (
-                    <div className="flex items-center justify-end gap-1">
-                      <Link to={`/class/${c._id}`} className="btn !py-1 !px-2 text-xs">
-                        <Video size={12} /> Join
-                      </Link>
-                      <button type="button" className="btn-ghost !py-1 !px-2 text-xs" onClick={() => setShareItem(c)} title="Copy & share live class link">
-                        <Share2 size={12} /> Share
-                      </button>
-                      <DropdownMenu
-                        actions={[
-                          { label: "Copy Class Link", onClick: () => copyClassLink(classJoinUrl(c)) },
-                          { label: "Mark Live", onClick: () => setStatus(c, "live") },
-                          { label: "Mark Completed", onClick: () => setStatus(c, "completed") },
-                          {
-                            label: "Edit",
-                            onClick: () => setEditing({
-                              ...c,
-                              scheduledAt: new Date(new Date(c.scheduledAt).getTime() - new Date(c.scheduledAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16),
-                            }),
-                          },
-                          { label: "Delete", danger: true, onClick: () => delClass(c) },
-                        ]}
-                      />
-                    </div>
-                  ),
-                },
-              ]}
-            />
-          </div>
-        </div>
-      ) : (
-        /* USER VIEW */
-        !rows.length ? (
-          <EmptyState text="No online classes shared with you yet" icon={MonitorPlay} />
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {rows.map((c: any) => (
-              <div key={c._id} className="card flex flex-col justify-between space-y-3">
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="font-semibold text-base">{c.title}</h3>
-                      <div className="text-xs text-slate-500">{c.collegeId?.name ?? "Online Class"}</div>
-                    </div>
-                    <StatusBadge label={c.status} tone={STATUS_TONE[c.status] ?? "info"} />
-                  </div>
-                  <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                    <Calendar size={13} /> {fmt(c.scheduledAt)} · {c.durationMin} min
-                  </div>
-                  {c.description && <p className="text-xs text-slate-600 dark:text-slate-300">{c.description}</p>}
-                  <div className="truncate rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-indigo-600 dark:bg-slate-900 dark:text-indigo-400">
-                    {classJoinUrl(c)}
-                  </div>
-                </div>
-                <div className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <Link to={`/class/${c._id}`} className="btn flex-1 text-xs">
-                    <Video size={13} /> Join Live Class
-                  </Link>
-                  <button type="button" className="btn-ghost text-xs" onClick={() => copyClassLink(classJoinUrl(c))}>
-                    <Copy size={13} /> Copy
-                  </button>
+                  ))}
                 </div>
               </div>
-            ))}
+            )}
+          </div>
+        )
+      ) : (
+        /* Student-Facing Enrolled Online Classes Interface */
+        !filteredRows.length ? (
+          <EmptyState text="No online classes available in this view" icon={MonitorPlay} />
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {filteredRows.map((c: any) => {
+              const url = meetUrlOf(c);
+              const end = c.endTime || new Date(new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000).toISOString();
+              return (
+                <div key={c._id} className="card flex flex-col justify-between space-y-3">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="truncate font-semibold text-base text-zinc-900 dark:text-white">{c.title}</h3>
+                        <div className="text-xs text-zinc-500">{c.subject || c.collegeId?.name || "Online Class"}</div>
+                      </div>
+                      <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />
+                    </div>
+
+                    <div className="rounded-lg bg-zinc-50 px-3 py-2 text-xs space-y-1 dark:bg-zinc-900/60">
+                      <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200">
+                        <Users size={12} className="text-zinc-400" />
+                        <span><b>Instructor:</b> {c.instructorName || c.instructor?.name || "Faculty"}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
+                        <CalendarIcon size={12} className="text-zinc-400" />
+                        <span>{fmtDate(c.scheduledAt)} · {fmtTime(c.scheduledAt)} – {fmtTime(end)}</span>
+                      </div>
+                    </div>
+
+                    {c.description && <p className="line-clamp-2 text-xs text-zinc-600 dark:text-zinc-300">{c.description}</p>}
+                  </div>
+
+                  <div className="flex items-center gap-2 border-t border-zinc-100 pt-2.5 dark:border-zinc-800">
+                    {url && c.status !== "completed" && c.status !== "cancelled" ? (
+                      <a href={url} target="_blank" rel="noopener noreferrer" className="btn flex-1 text-xs">
+                        <Video size={13} /> Join Google Meet
+                      </a>
+                    ) : (
+                      <button type="button" className="btn-ghost flex-1 text-xs" onClick={() => setViewClass(c)}>
+                        View Details
+                      </button>
+                    )}
+                    <button type="button" className="btn-ghost text-xs" onClick={() => setViewClass(c)}>
+                      Details
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )
       )}
 
-      {/* Share Invite Link Modal */}
-      {shareItem && (
-        <Modal title={`Share Class Link — ${shareItem.title}`} subtitle="Copy this live classroom link or invite message to share with others" onClose={() => setShareItem(null)}>
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-500">Live Classroom URL</label>
-              <div className="flex gap-2">
-                <input className="input font-mono text-xs flex-1" readOnly value={classJoinUrl(shareItem)} />
-                <button type="button" className="btn text-xs shrink-0" onClick={() => copyClassLink(classJoinUrl(shareItem))}>
-                  <Link2 size={13} /> Copy URL
-                </button>
+      {/* Create New Class Modal */}
+      {createModalOpen && (
+        <Modal
+          onClose={() => { if (!busy) setCreateModalOpen(false); }}
+          title="Create New Class"
+          subtitle="Generate a Google Meet conference link via Google Calendar API and assign students."
+          size="lg"
+        >
+          {renderCreateForm(true)}
+        </Modal>
+      )}
+
+      {/* Class Created Success Modal */}
+      {successClass && (
+        <Modal
+          onClose={() => setSuccessClass(null)}
+          title="Class successfully created"
+          subtitle="Share only the official Google Meet joining link with your students."
+          size="md"
+        >
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+              <CheckCircle2 size={22} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <div className="min-w-0 text-xs">
+                <div className="font-semibold text-zinc-900 dark:text-white">{successClass.title}</div>
+                <div className="text-zinc-600 dark:text-zinc-300">
+                  Instructor: <b>{successClass.instructorName || "Instructor"}</b>
+                </div>
+                <div className="text-zinc-500 dark:text-zinc-400">
+                  {fmtDate(successClass.scheduledAt)} · {fmtTime(successClass.scheduledAt)} – {fmtTime(successClass.endTime)}
+                </div>
               </div>
             </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-500">Ready-to-Share Invite Message</label>
-              <textarea
-                className="input h-24 text-xs"
-                readOnly
-                value={`Online Class: ${shareItem.title}\nWhen: ${fmt(shareItem.scheduledAt)} (${shareItem.durationMin} min)\nJoin Live Class: ${classJoinUrl(shareItem)}`}
-              />
-            </div>
-            <div className="flex justify-between gap-2">
-              <Link to={`/class/${shareItem._id}`} className="btn-ghost text-xs" onClick={() => setShareItem(null)}>
-                <Video size={13} /> Enter Classroom Now
-              </Link>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  className="btn-ghost text-xs"
-                  onClick={() => copyClassLink(`Online Class: ${shareItem.title}\nWhen: ${fmt(shareItem.scheduledAt)} (${shareItem.durationMin} min)\nJoin Live Class: ${classJoinUrl(shareItem)}`, "Full invite copied")}
+
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                Google Meet Joining Link
+              </label>
+              <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+                <a
+                  href={meetUrlOf(successClass)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block truncate font-mono text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
                 >
-                  <Copy size={13} /> Copy Invite
+                  {meetUrlOf(successClass)}
+                </a>
+              </div>
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              <button type="button" className="btn text-xs" onClick={() => copyMeetUrl(meetUrlOf(successClass))}>
+                <Copy size={13} /> Copy Meet Link
+              </button>
+              <button type="button" className="btn-ghost text-xs" onClick={() => shareInviteText(successClass)}>
+                <Share2 size={13} /> Share with Students
+              </button>
+              <button
+                type="button"
+                className="btn-ghost text-xs"
+                disabled={sendingId === successClass._id}
+                onClick={() => sendEmailInvites(successClass)}
+              >
+                <Mail size={13} /> {sendingId === successClass._id ? "Sending…" : "Send Email Invitation"}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost text-xs"
+                onClick={() => {
+                  const c = successClass;
+                  setSuccessClass(null);
+                  setViewClass(c);
+                }}
+              >
+                View Class Details
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* View Class Details Modal */}
+      {viewClass && (
+        <Modal onClose={() => setViewClass(null)} title={viewClass.title || "Class Details"} size="md">
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center justify-between rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
+              <div>
+                <div className="font-semibold text-zinc-900 dark:text-white">
+                  {viewClass.subject || "Online Class"}
+                </div>
+                <div className="text-zinc-500">
+                  Instructor: {viewClass.instructorName || viewClass.instructor?.name || "—"} {viewClass.instructorEmail ? `(${viewClass.instructorEmail})` : ""}
+                </div>
+              </div>
+              <StatusBadge label={STATUS_LABEL[viewClass.status] ?? viewClass.status} tone={STATUS_TONE[viewClass.status] ?? "info"} />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex items-center gap-2 rounded-lg border border-zinc-200/80 p-2.5 dark:border-zinc-800">
+                <CalendarIcon size={14} className="text-zinc-400" />
+                <div>
+                  <div className="text-[10px] uppercase text-zinc-400">Date</div>
+                  <div className="font-medium text-zinc-800 dark:text-zinc-200">{fmtDate(viewClass.scheduledAt)}</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 rounded-lg border border-zinc-200/80 p-2.5 dark:border-zinc-800">
+                <Clock size={14} className="text-zinc-400" />
+                <div>
+                  <div className="text-[10px] uppercase text-zinc-400">Time</div>
+                  <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                    {fmtTime(viewClass.scheduledAt)} – {fmtTime(viewClass.endTime || new Date(new Date(viewClass.scheduledAt).getTime() + (viewClass.durationMin || 60) * 60000).toISOString())}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {viewClass.description && (
+              <div className="rounded-lg border border-zinc-200/80 p-3 text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
+                <div className="mb-1 text-[10px] font-semibold uppercase text-zinc-400">Description</div>
+                {viewClass.description}
+              </div>
+            )}
+
+            {viewClass.instructions && (
+              <div className="rounded-lg border border-zinc-200/80 p-3 text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
+                <div className="mb-1 text-[10px] font-semibold uppercase text-zinc-400">Instructions</div>
+                {viewClass.instructions}
+              </div>
+            )}
+
+            {meetUrlOf(viewClass) && (
+              <div className="space-y-2 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+                <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">Google Meet Joining Link</div>
+                <div className="truncate font-mono text-xs text-zinc-800 dark:text-zinc-200">{meetUrlOf(viewClass)}</div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {viewClass.status !== "cancelled" && viewClass.status !== "completed" && (
+                    <a href={meetUrlOf(viewClass)} target="_blank" rel="noopener noreferrer" className="btn !py-1.5 text-xs">
+                      <ExternalLink size={12} /> Join Google Meet
+                    </a>
+                  )}
+                  <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => copyMeetUrl(meetUrlOf(viewClass))}>
+                    <Copy size={12} /> Copy Meet Link
+                  </button>
+                  {staff && (
+                    <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => sendEmailInvites(viewClass)}>
+                      <Mail size={12} /> Send Email Invitation
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {staff && (
+              <div className="space-y-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-zinc-700 dark:text-zinc-300">
+                    Enrolled Students ({viewClass.assignedUsers?.length ? viewClass.assignedUsers.length : "All Tutor Students"})
+                  </span>
+                  <button
+                    type="button"
+                    className="text-indigo-600 hover:underline dark:text-indigo-400"
+                    onClick={() => {
+                      const c = viewClass;
+                      setViewClass(null);
+                      openEnrollModal(c);
+                    }}
+                  >
+                    Manage Students
+                  </button>
+                </div>
+                {viewClass.assignedUsers?.length > 0 && (
+                  <div className="max-h-24 overflow-y-auto flex flex-wrap gap-1.5">
+                    {viewClass.assignedUsers.map((u: any) => (
+                      <span key={u._id} className="rounded-md bg-zinc-100 px-2 py-0.5 text-[11px] dark:bg-zinc-800">
+                        {u.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" className="btn-ghost text-xs" onClick={() => { const c = viewClass; setViewClass(null); openEditModal(c); }}>
+                    <Edit3 size={12} /> Edit Class
+                  </button>
+                  {viewClass.status !== "completed" && viewClass.status !== "cancelled" && (
+                    <button type="button" className="btn-ghost text-xs text-red-600" onClick={() => { const c = viewClass; setViewClass(null); setStatus(c, "cancelled"); }}>
+                      Cancel Class
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* Edit Class Modal */}
+      {editClass && (
+        <Modal onClose={() => { if (!savingEdit) setEditClass(null); }} title="Edit Online Class" subtitle="Updates class details and syncs the existing Google Calendar Meet event." size="lg">
+          <form onSubmit={saveEdit} className="space-y-3.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <FormInput label="Class Title *" value={editClass.title} onChange={e => setEditClass((p: any) => ({ ...p, title: e.target.value }))} />
+              <FormInput label="Subject" value={editClass.subject} onChange={e => setEditClass((p: any) => ({ ...p, subject: e.target.value }))} />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <FormInput label="Instructor Name" value={editClass.instructorName} onChange={e => setEditClass((p: any) => ({ ...p, instructorName: e.target.value }))} />
+              <FormInput label="Instructor Email" type="email" value={editClass.instructorEmail} onChange={e => setEditClass((p: any) => ({ ...p, instructorEmail: e.target.value }))} />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <FormInput label="Date *" type="date" value={editClass.date} onChange={e => setEditClass((p: any) => ({ ...p, date: e.target.value }))} />
+              <FormInput label="Start *" type="time" value={editClass.startTime} onChange={e => setEditClass((p: any) => ({ ...p, startTime: e.target.value }))} />
+              <FormInput label="End *" type="time" value={editClass.endTime} onChange={e => setEditClass((p: any) => ({ ...p, endTime: e.target.value }))} />
+              <SelectField label="Status" value={editClass.status} onChange={e => setEditClass((p: any) => ({ ...p, status: e.target.value }))}>
+                <option value="scheduled">Scheduled</option>
+                <option value="live">Live</option>
+                <option value="completed">Completed</option>
+                <option value="cancelled">Cancelled</option>
+              </SelectField>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Description</label>
+              <textarea className="input h-16" value={editClass.description} onChange={e => setEditClass((p: any) => ({ ...p, description: e.target.value }))} />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Additional Instructions</label>
+              <textarea className="input h-14" value={editClass.instructions} onChange={e => setEditClass((p: any) => ({ ...p, instructions: e.target.value }))} />
+            </div>
+            <div className="flex justify-end gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
+              <button type="button" className="btn-ghost text-xs" disabled={savingEdit} onClick={() => setEditClass(null)}>Cancel</button>
+              <button type="submit" className="btn text-xs" disabled={savingEdit}>{savingEdit ? "Saving…" : "Save Changes"}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Manage Enrolled Students Modal */}
+      {enrollClass && (
+        <Modal
+          onClose={() => { if (!savingEnroll) setEnrollClass(null); }}
+          title={`Manage Students — ${enrollClass.title}`}
+          subtitle="Add or remove enrolled students and sync attendees."
+          size="md"
+        >
+          <div className="space-y-3.5">
+            {studentGroups.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {studentGroups.map((g, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => setEnrollSelection(prev => [...new Set([...prev, ...g.ids])])}
+                    className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                  >
+                    + Add {g.label} ({g.ids.length})
+                  </button>
+                ))}
+              </div>
+            )}
+            <StudentAssigner
+              selected={enrollSelection}
+              onChange={setEnrollSelection}
+              collegeId={enrollClass.collegeId?._id ?? enrollClass.collegeId ?? (activeCol || undefined)}
+              maxHeight="max-h-56"
+            />
+            <div className="flex justify-between gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
+              <button
+                type="button"
+                className="btn-ghost text-xs"
+                onClick={() => sendEmailInvites(enrollClass)}
+              >
+                <Mail size={13} /> Email Enrolled Students
+              </button>
+              <div className="flex gap-2">
+                <button type="button" className="btn-ghost text-xs" disabled={savingEnroll} onClick={() => setEnrollClass(null)}>Cancel</button>
+                <button type="button" className="btn text-xs" disabled={savingEnroll} onClick={saveEnrollments}>
+                  {savingEnroll ? "Saving…" : `Save Enrollment (${enrollSelection.length})`}
                 </button>
-                <button type="button" className="btn text-xs" onClick={() => setShareItem(null)}>Done</button>
               </div>
             </div>
           </div>
         </Modal>
       )}
 
-      {editing && (
-        <Modal title="Edit Online Class" onClose={() => setEditing(null)}>
-          <FormInput label="Title" value={editing.title} onChange={e => setEditing({ ...editing, title: e.target.value })} />
-          <div className="grid grid-cols-2 gap-2.5">
-            <FormInput label="Start Time" type="datetime-local" value={editing.scheduledAt} onChange={e => setEditing({ ...editing, scheduledAt: e.target.value })} />
-            <FormInput label="Duration (min)" type="number" value={editing.durationMin} onChange={e => setEditing({ ...editing, durationMin: e.target.value })} />
-          </div>
-          <SelectField label="Status" value={editing.status} onChange={e => setEditing({ ...editing, status: e.target.value })}>
-            <option value="scheduled">Scheduled</option>
-            <option value="live">Live</option>
-            <option value="completed">Completed</option>
-            <option value="cancelled">Cancelled</option>
-          </SelectField>
-          <textarea className="input h-16" placeholder="Agenda / notes" value={editing.description ?? ""} onChange={e => setEditing({ ...editing, description: e.target.value })} />
-          <div className="flex justify-end gap-2">
-            <button type="button" className="btn-ghost" onClick={() => setEditing(null)}>Cancel</button>
-            <button type="button" className="btn" onClick={saveEdit}>Save Changes</button>
+      {/* Shared Google Meet Setup Modal */}
+      {setupOpen && (
+        <Modal
+          onClose={() => setSetupOpen(false)}
+          title="Google Calendar & Meet Configuration"
+          subtitle="Shared by both Virtual Interviews and Online Classes."
+          size="md"
+        >
+          <div className="space-y-3.5 text-xs text-zinc-600 dark:text-zinc-300">
+            <div className="rounded-xl border border-zinc-200/80 bg-zinc-50 p-3 space-y-1.5 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex justify-between">
+                <span>OAuth Client Credentials</span>
+                <StatusBadge label={gConf?.hasClientCreds ? "Configured" : "Missing"} tone={gConf?.hasClientCreds ? "success" : "warning"} />
+              </div>
+              <div className="flex justify-between">
+                <span>Calendar Refresh Token</span>
+                <StatusBadge label={gConf?.hasRefreshToken ? "Connected" : "Missing"} tone={gConf?.hasRefreshToken ? "success" : "warning"} />
+              </div>
+              {gConf?.accountEmail && (
+                <div className="flex justify-between">
+                  <span>Authorized Google Account</span>
+                  <span className="font-medium text-zinc-900 dark:text-white">{gConf.accountEmail}</span>
+                </div>
+              )}
+            </div>
+            <p className="leading-relaxed">
+              Authorize once using Google OAuth 2.0 so both <b>Virtual Interviews</b> and <b>Online Classes</b> automatically generate real Google Meet links.
+            </p>
+            {sa && gConf?.hasClientCreds && (
+              <div className="flex justify-end pt-1">
+                <button type="button" className="btn text-xs" onClick={connectGoogleOAuth}>
+                  <Video size={13} /> {gConf?.hasRefreshToken ? "Re-connect Google Account" : "Connect Google Account"}
+                </button>
+              </div>
+            )}
           </div>
         </Modal>
       )}

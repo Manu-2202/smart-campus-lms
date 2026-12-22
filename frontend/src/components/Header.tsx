@@ -19,7 +19,17 @@ function getBreadcrumbs(pathname: string, search: string): string[] {
   if (pathname === "/interviews") return ["Interviews & Live", "Virtual Interviews"];
   if (pathname === "/cams" || pathname === "/monitor") return ["Interviews & Live", "Live Interview & Performance"];
   if (pathname === "/results") return ["Examinations", "Results & Analytics"];
-  if (pathname === "/online-classes") return ["Users & Jobs", "Online Classes"];
+  if (pathname === "/online-classes") {
+    const map: Record<string, string> = {
+      all: "All Classes",
+      create: "Create New Class",
+      upcoming: "Upcoming Classes",
+      live: "Live Classes",
+      completed: "Completed Classes",
+      cancelled: "Cancelled Classes",
+    };
+    return ["Online Classes", map[tab || "all"] || "All Classes"];
+  }
   if (pathname === "/assignments") return ["Users & Jobs", "Assignments"];
   if (pathname === "/videos") return ["Users & Jobs", "Classes & PDFs"];
   if (pathname === "/placements") return ["Users & Jobs", "Job Applications"];

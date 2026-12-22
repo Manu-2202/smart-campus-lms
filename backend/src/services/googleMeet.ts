@@ -171,11 +171,17 @@ function extractMeetUrl(eventJson: any): string {
   return MEET_URL_RE.test(candidate) ? candidate : "";
 }
 
+export interface MeetAttendee {
+  email: string;
+  displayName?: string;
+}
+
 export async function createGoogleMeetEvent(input: {
   title: string;
   description?: string;
-  candidateName: string;
-  candidateEmail: string;
+  candidateName?: string;
+  candidateEmail?: string;
+  attendees?: MeetAttendee[];
   startTime: Date;
   endTime: Date;
   requestId: string;
@@ -183,15 +189,23 @@ export async function createGoogleMeetEvent(input: {
   const accessToken = await getAccessToken();
   const calendarId = encodeURIComponent(env.GOOGLE_CALENDAR_ID || "primary");
 
+  const attendeeList = input.attendees?.length
+    ? input.attendees.filter(a => a.email?.trim()).map(a => ({ email: a.email.trim(), ...(a.displayName ? { displayName: a.displayName } : {}) }))
+    : input.candidateEmail
+      ? [{ email: input.candidateEmail.trim(), ...(input.candidateName ? { displayName: input.candidateName } : {}) }]
+      : [];
+
+  const descParts = [
+    input.candidateName && input.candidateEmail ? `Candidate: ${input.candidateName} (${input.candidateEmail})` : "",
+    input.description ? input.description : "",
+  ].filter(Boolean);
+
   const payload = {
     summary: input.title,
-    description: [
-      `Candidate: ${input.candidateName} (${input.candidateEmail})`,
-      input.description ? `\n${input.description}` : "",
-    ].filter(Boolean).join("\n"),
+    ...(descParts.length ? { description: descParts.join("\n\n") } : {}),
     start: { dateTime: input.startTime.toISOString(), timeZone: "UTC" },
     end: { dateTime: input.endTime.toISOString(), timeZone: "UTC" },
-    attendees: [{ email: input.candidateEmail, displayName: input.candidateName }],
+    ...(attendeeList.length ? { attendees: attendeeList } : {}),
     conferenceData: {
       createRequest: {
         requestId: input.requestId,
@@ -250,6 +264,76 @@ export async function createGoogleMeetEvent(input: {
   }
 
   return { googleEventId, googleMeetUrl };
+}
+
+export async function updateGoogleMeetEvent(
+  googleEventId: string,
+  input: {
+    title?: string;
+    description?: string;
+    startTime?: Date;
+    endTime?: Date;
+    attendees?: MeetAttendee[];
+  }
+): Promise<{ googleEventId: string; googleMeetUrl: string }> {
+  const accessToken = await getAccessToken();
+  const calendarId = encodeURIComponent(env.GOOGLE_CALENDAR_ID || "primary");
+
+  const patch: Record<string, any> = {};
+  if (input.title !== undefined) patch.summary = input.title;
+  if (input.description !== undefined) patch.description = input.description;
+  if (input.startTime) patch.start = { dateTime: input.startTime.toISOString(), timeZone: "UTC" };
+  if (input.endTime) patch.end = { dateTime: input.endTime.toISOString(), timeZone: "UTC" };
+  if (input.attendees) {
+    patch.attendees = input.attendees
+      .filter(a => a.email?.trim())
+      .map(a => ({ email: a.email.trim(), ...(a.displayName ? { displayName: a.displayName } : {}) }));
+  }
+
+  const res = await fetch(
+    `${GOOGLE_CALENDAR_API}/calendars/${calendarId}/events/${encodeURIComponent(googleEventId)}?conferenceDataVersion=1&sendUpdates=none`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(patch),
+    }
+  );
+  const eventJson: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const errMsg = eventJson?.error?.message || `Google Calendar API HTTP ${res.status}`;
+    throw new ApiError(502, "GOOGLE_CALENDAR_ERROR", `Failed to update Google Meet event: ${errMsg}`);
+  }
+  return {
+    googleEventId: String(eventJson.id || googleEventId),
+    googleMeetUrl: extractMeetUrl(eventJson),
+  };
+}
+
+export async function getGoogleMeetEventDetails(googleEventId: string): Promise<{
+  status: string;
+  googleMeetUrl: string;
+  startTime?: string;
+  endTime?: string;
+}> {
+  const accessToken = await getAccessToken();
+  const calendarId = encodeURIComponent(env.GOOGLE_CALENDAR_ID || "primary");
+  const res = await fetch(`${GOOGLE_CALENDAR_API}/calendars/${calendarId}/events/${encodeURIComponent(googleEventId)}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const eventJson: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const errMsg = eventJson?.error?.message || `Google Calendar API HTTP ${res.status}`;
+    throw new ApiError(502, "GOOGLE_CALENDAR_ERROR", `Failed to retrieve Google Meet details: ${errMsg}`);
+  }
+  return {
+    status: String(eventJson.status || "confirmed"),
+    googleMeetUrl: extractMeetUrl(eventJson),
+    startTime: eventJson.start?.dateTime,
+    endTime: eventJson.end?.dateTime,
+  };
 }
 
 export async function cancelGoogleCalendarEvent(googleEventId?: string | null) {

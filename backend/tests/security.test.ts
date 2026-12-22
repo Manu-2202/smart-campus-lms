@@ -415,3 +415,83 @@ test("Virtual Interview: Schedule, Join, Identity Verification, Evaluation, Mobi
   assert.equal(canRes.status, 200);
   assert.equal(canRes.json.data.status, "cancelled");
 });
+
+test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel, and Cross-College Isolation", async () => {
+  const admA = new Client(); await admA.login("adminA@lms.test", "TestPass1234!");
+  const admB = new Client(); await admB.login("adminB@lms.test", "TestPass1234!");
+  const stu1 = new Client(); await stu1.login("stuA1@lms.test", "TestPass1234!");
+  const stuB1 = new Client(); await stuB1.login("stuB1@lms.test", "TestPass1234!");
+  const startDt = new Date(Date.now() + 3600_000).toISOString();
+  const endDt = new Date(Date.now() + 7200_000).toISOString();
+
+  // Shared Google Meet guard (when refresh token is not configured in test env, returns 503 GOOGLE_NOT_CONFIGURED)
+  const gStat = await admA.req("GET", "/api/interviews/google/status");
+  assert.equal(gStat.status, 200);
+  if (!gStat.json.data.configured) {
+    const ocFail = await admA.req("POST", "/api/online-classes", {
+      title: "DSA Google Meet Class",
+      subject: "Algorithms",
+      instructorName: "Prof. Ada",
+      instructorEmail: "ada@collegea.edu",
+      scheduledAt: startDt,
+      endTime: endDt,
+      assignedUsers: [String(stuA._id)],
+      createGoogleMeet: true,
+    });
+    assert.equal(ocFail.status, 503);
+    assert.equal(ocFail.json.error.code, "GOOGLE_NOT_CONFIGURED");
+  }
+
+  // Create Online Class (non-Meet baseline for persistence/tenant/enrollment verification)
+  const ocRes = await admA.req("POST", "/api/online-classes", {
+    title: "Algorithms Workshop",
+    subject: "Computer Science",
+    instructorName: "Prof. Ada",
+    instructorEmail: "ada@collegea.edu",
+    scheduledAt: startDt,
+    endTime: endDt,
+    assignedUsers: [String(stuA._id)],
+    createGoogleMeet: false,
+    notifyUsers: false,
+  });
+  assert.equal(ocRes.status, 200);
+  const ocId = ocRes.json.data.item._id;
+  assert.equal(ocRes.json.data.item.googleEventId, undefined);
+  assert.equal(ocRes.json.data.item.subject, "Computer Science");
+
+  // Tenant isolation: College B admin/student cannot view, edit, enroll, or cancel College A class
+  assert.equal((await admB.req("GET", `/api/online-classes/${ocId}`)).status, 403);
+  assert.equal((await stuB1.req("GET", `/api/online-classes/${ocId}`)).status, 403);
+  assert.equal((await admB.req("PATCH", `/api/online-classes/${ocId}`, { title: "Hijacked" })).status, 403);
+  assert.equal((await admB.req("PATCH", `/api/online-classes/${ocId}/cancel`, {})).status, 403);
+
+  // Enrolled Student A can view the class
+  const stuView = await stu1.req("GET", `/api/online-classes/${ocId}`);
+  assert.equal(stuView.status, 200);
+  assert.equal(stuView.json.data.title, "Algorithms Workshop");
+
+  // Dashboard metrics reflect real MongoDB data
+  const dashRes = await admA.req("GET", "/api/online-classes/dashboard");
+  assert.equal(dashRes.status, 200);
+  assert.ok(dashRes.json.data.total >= 1);
+  assert.ok(dashRes.json.data.totalEnrolledStudents >= 1);
+
+  // Edit title/status and manage enrollments + cancel
+  const updRes = await admA.req("PATCH", `/api/online-classes/${ocId}`, {
+    title: "Algorithms Workshop v2",
+    status: "live",
+  });
+  assert.equal(updRes.status, 200);
+  assert.equal(updRes.json.data.title, "Algorithms Workshop v2");
+  assert.equal(updRes.json.data.status, "live");
+
+  const enrRes = await admA.req("POST", `/api/online-classes/${ocId}/enroll`, {
+    studentIds: [String(stuB._id)],
+    mode: "replace",
+  });
+  assert.equal(enrRes.status, 403); // Cross-college student rejected
+
+  const cancelRes = await admA.req("PATCH", `/api/online-classes/${ocId}/cancel`, {});
+  assert.equal(cancelRes.status, 200);
+  assert.equal(cancelRes.json.data.status, "cancelled");
+});

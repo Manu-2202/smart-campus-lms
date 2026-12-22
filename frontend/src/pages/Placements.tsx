@@ -2,13 +2,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
   AlertTriangle, Briefcase, CheckCircle2, ExternalLink, Mail, Paperclip,
-  Send, Trash2, Upload, Users,
+  Send, Trash2, Upload,
 } from "lucide-react";
 import { get, send, uploadRaw } from "../lib/api";
 import { useAuth, isAdmin, isSuperAdmin } from "../lib/auth";
 import {
-  DashboardCard, DataTable, DropdownMenu, EmptyState, FormInput,
-  Modal, Page, SelectField, StatusBadge, fmt,
+  DataTable, DropdownMenu, EmptyState, FormInput,
+  Modal, Page, StatusBadge, fmt,
   useConfirm, useToast,
 } from "../components/ui";
 import { StudentAssigner } from "../components/StudentAssigner";
@@ -39,11 +39,9 @@ export default function Placements() {
   const toast = useToast();
   const { confirm } = useConfirm();
 
-  const [staffTab, setStaffTab] = useState<"applications" | "drives">("applications");
   const [driveTab, setDriveTab] = useState<"placement" | "mail">("placement");
   const [userTab, setUserTab] = useState<"open" | "mine">("open");
   const [collegeId, setCollegeId] = useState("");
-  const [appStatusFilter, setAppStatusFilter] = useState("");
   const colleges = useQuery({ queryKey: ["colleges"], queryFn: () => get("/colleges"), enabled: superAdmin });
 
   const effCol = superAdmin ? collegeId : (me?.collegeId ?? "");
@@ -53,26 +51,17 @@ export default function Placements() {
 
   const scopeEnabled = !!me && (superAdmin || !!effCol);
   const ann = useQuery({ queryKey: ["ann", effCol || "all"], queryFn: () => get("/placements/announcements", effCol ? { collegeId: effCol } : {}), enabled: scopeEnabled });
-  const apps = useQuery({
-    queryKey: ["job-apps", effCol || "all", appStatusFilter],
-    queryFn: () => get("/placements/applications", { ...(effCol ? { collegeId: effCol } : {}), ...(appStatusFilter ? { status: appStatusFilter } : {}) }),
-    enabled: admin && scopeEnabled,
-  });
   const myApps = useQuery({
     queryKey: ["my-job-apps"],
     queryFn: () => get("/placements/applications/me"),
     enabled: !admin && !!me,
   });
-  const students = useQuery({ queryKey: ["students-list", effCol || "all"], queryFn: () => get("/admin/users", { role: "student", ...(effCol ? { collegeId: effCol } : {}), pageSize: 200 }), enabled: admin && scopeEnabled });
   const mailCfg = useQuery({ queryKey: ["mail-config"], queryFn: () => get("/placements/mail/config"), enabled: admin });
   const mailLogs = useQuery({ queryKey: ["mail-logs", effCol || "all"], queryFn: () => get("/placements/mail/logs", effCol ? { collegeId: effCol } : {}), enabled: admin && scopeEnabled });
 
-  // Apply modal state (for users)
+  // Apply modal state (for users on legacy drives without link)
   const [applying, setApplying] = useState<any>(null);
   const [applyBusy, setApplyBusy] = useState(false);
-
-  // Staff application review modal
-  const [reviewApp, setReviewApp] = useState<any>(null);
 
   // Direct mail state
   const [mail, setMail] = useState({
@@ -178,16 +167,6 @@ export default function Placements() {
     } finally {
       setApplyBusy(false);
     }
-  };
-
-  const saveAppReview = async () => {
-    if (!reviewApp) return;
-    try {
-      await send(`/placements/applications/${reviewApp._id}`, { status: reviewApp.status, tutorNote: reviewApp.tutorNote }, "PATCH");
-      toast.success("Application updated", `Status set to ${reviewApp.status}.`);
-      setReviewApp(null);
-      refreshAll();
-    } catch (e: any) { toast.error("Update failed", e.message); }
   };
 
   const delApp = async (id: string) => {
@@ -301,18 +280,7 @@ export default function Placements() {
               {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name} ({c.code})</option>)}
             </select>
           )}
-          {admin ? (
-            <div className="flex flex-wrap gap-1 rounded-xl border border-zinc-200/80 bg-white p-1 dark:border-zinc-800 dark:bg-[#111114]">
-              {([
-                ["applications", `Applications (${apps.data?.length ?? 0})`],
-                ["drives", "Post Job Drive & Mail"],
-              ] as const).map(([k, label]) => (
-                <button key={k} type="button" className={staffTab === k ? "btn !py-1.5 !px-3 text-xs" : "btn-ghost !border-0 !shadow-none !py-1.5 !px-3 text-xs"} onClick={() => setStaffTab(k)}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          ) : (
+          {!admin && (
             <div className="flex flex-wrap gap-1 rounded-xl border border-zinc-200/80 bg-white p-1 dark:border-zinc-800 dark:bg-[#111114]">
               <button type="button" className={userTab === "open" ? "btn !py-1.5 !px-3 text-xs" : "btn-ghost !border-0 !shadow-none !py-1.5 !px-3 text-xs"} onClick={() => setUserTab("open")}>Open Jobs ({ann.data?.length ?? 0})</button>
               <button type="button" className={userTab === "mine" ? "btn !py-1.5 !px-3 text-xs" : "btn-ghost !border-0 !shadow-none !py-1.5 !px-3 text-xs"} onClick={() => setUserTab("mine")}>My Applications ({myApps.data?.length ?? 0})</button>
@@ -407,56 +375,7 @@ export default function Placements() {
       )}
 
       {/* STAFF / TUTOR ADMIN VIEW */}
-      {admin && staffTab === "applications" && (
-        <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-3">
-            <DashboardCard label="Total Applications" value={apps.data?.length ?? 0} hint={activeTutorName} icon={Briefcase} accent="indigo" />
-            <DashboardCard label="Posted Job Drives" value={ann.data?.length ?? 0} hint="Active listings" icon={ExternalLink} accent="emerald" />
-            <DashboardCard label="Users in Scope" value={students.data?.length ?? 0} hint="Active candidate users" icon={Users} accent="sky" />
-          </div>
-
-          <DataTable
-            rows={apps.data ?? []}
-            rowKey={(r: any) => r._id}
-            loading={apps.isLoading}
-            searchPlaceholder="Search user, email, company, or role…"
-            searchValue={(r: any) => `${r.fullName ?? ""} ${r.email ?? ""} ${r.company ?? ""} ${r.role ?? ""} ${r.collegeId?.name ?? ""}`}
-            emptyText="No job applications submitted yet"
-            filters={
-              <select className="input !w-44 !py-1.5 text-xs" value={appStatusFilter} onChange={e => setAppStatusFilter(e.target.value)}>
-                <option value="">All Statuses</option>
-                <option value="applied">Applied</option>
-                <option value="shortlisted">Shortlisted</option>
-                <option value="interview">Interview</option>
-                <option value="offered">Offered</option>
-                <option value="rejected">Rejected</option>
-              </select>
-            }
-            columns={[
-              { key: "user", label: "Applicant User", render: (r: any) => <div><div className="font-semibold">{r.student?.name ?? r.fullName}</div><div className="text-xs text-slate-500">{r.email}</div></div> },
-              { key: "job", label: "Job Drive", render: (r: any) => <div><div className="font-medium text-xs">{r.company} — {r.role}</div><div className="text-[11px] text-slate-400">{r.collegeId?.name ?? "-"}</div></div> },
-              { key: "details", label: "CGPA & Skills", render: (r: any) => <div className="text-xs"><div>CGPA: <b>{r.cgpa ?? "-"}</b></div><div className="text-slate-500 truncate max-w-44">{(r.skills ?? []).join(", ") || "-"}</div></div> },
-              { key: "resume", label: "Resume", render: (r: any) => r.resumeUrl ? <a href={r.resumeUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-indigo-600 underline"><Paperclip size={11} /> {r.resumeName || "Resume"}</a> : <span className="text-xs text-slate-400">-</span> },
-              { key: "status", label: "Status", render: (r: any) => <StatusBadge label={r.status} tone={APP_TONE[r.status] ?? "info"} /> },
-              {
-                key: "actions",
-                label: "",
-                className: "text-right w-12",
-                render: (r: any) => (
-                  <DropdownMenu
-                    actions={[
-                      { label: "Review / Update Status", onClick: () => setReviewApp({ ...r, tutorNote: r.tutorNote ?? "" }) },
-                      { label: "Delete", danger: true, onClick: () => delApp(r._id) },
-                    ]}
-                  />
-                ),
-              },
-            ]}
-          />
-        </div>
-      )}
-
-      {admin && staffTab === "drives" && (
+      {admin && (
         <div className="space-y-5">
           {/* Horizontal Sub-Tabs: Login Placement Notification | Mail Notification */}
           <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
@@ -714,27 +633,6 @@ export default function Placements() {
           <div className="flex justify-end gap-2">
             <button type="button" className="btn-ghost" onClick={() => setApplying(null)}>Cancel</button>
             <button type="button" className="btn" disabled={applyBusy} onClick={submitJobApplication}>{applyBusy ? "Submitting…" : "Submit Application"}</button>
-          </div>
-        </Modal>
-      )}
-
-      {/* Staff Review Application Modal */}
-      {reviewApp && (
-        <Modal title={`Review Application — ${reviewApp.student?.name ?? reviewApp.fullName}`} subtitle={`${reviewApp.company} — ${reviewApp.role}`} onClose={() => setReviewApp(null)}>
-          <SelectField label="Application Status" value={reviewApp.status} onChange={e => setReviewApp({ ...reviewApp, status: e.target.value })}>
-            <option value="applied">Applied</option>
-            <option value="shortlisted">Shortlisted</option>
-            <option value="interview">Interview</option>
-            <option value="offered">Offered</option>
-            <option value="rejected">Rejected</option>
-          </SelectField>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Tutor Note / Feedback</label>
-            <textarea className="input h-20" placeholder="Feedback or interview next steps…" value={reviewApp.tutorNote} onChange={e => setReviewApp({ ...reviewApp, tutorNote: e.target.value })} />
-          </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" className="btn-ghost" onClick={() => setReviewApp(null)}>Cancel</button>
-            <button type="button" className="btn" onClick={saveAppReview}>Update Application</button>
           </div>
         </Modal>
       )}

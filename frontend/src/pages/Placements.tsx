@@ -41,6 +41,7 @@ export default function Placements() {
   const { confirm } = useConfirm();
 
   const [staffTab, setStaffTab] = useState<"applications" | "drives" | "profiles">("applications");
+  const [driveTab, setDriveTab] = useState<"placement" | "mail">("placement");
   const [userTab, setUserTab] = useState<"open" | "mine">("open");
   const [collegeId, setCollegeId] = useState("");
   const [appStatusFilter, setAppStatusFilter] = useState("");
@@ -494,195 +495,236 @@ export default function Placements() {
 
       {admin && staffTab === "drives" && (
         <div className="space-y-5">
-          {mailCfg.data && (
-            mailCfg.data.configured ? (
-              <div className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300">
-                <CheckCircle2 size={16} className="shrink-0" />
-                <span>External email provider active: <b className="uppercase">{mailCfg.data.provider}</b>. Emails and attachments will be sent via {mailCfg.data.provider}.</span>
-              </div>
-            ) : (
-              <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-600" />
-                <div>
-                  <div className="font-semibold">External Email Provider Not Configured</div>
-                  <p className="mt-0.5 opacity-90">Add <code>RESEND_API_KEY</code> or <code>SMTP_*</code> settings in <code>.env</code> and restart the backend.</p>
+          {/* Horizontal Sub-Tabs: Login Placement Notification | Mail Notification */}
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+            <button
+              type="button"
+              onClick={() => setDriveTab("placement")}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+                driveTab === "placement"
+                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+              }`}
+            >
+              <Briefcase size={14} /> Login Placement Notification
+            </button>
+            <button
+              type="button"
+              onClick={() => setDriveTab("mail")}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+                driveTab === "mail"
+                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+              }`}
+            >
+              <Mail size={14} /> Mail Notification
+            </button>
+          </div>
+
+          {driveTab === "mail" && (
+            <div className="space-y-5">
+              {mailCfg.data && (
+                mailCfg.data.configured ? (
+                  <div className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300">
+                    <CheckCircle2 size={16} className="shrink-0" />
+                    <span>External email provider active: <b className="uppercase">{mailCfg.data.provider}</b>. Emails and attachments will be sent via {mailCfg.data.provider}.</span>
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-600" />
+                    <div>
+                      <div className="font-semibold">External Email Provider Not Configured</div>
+                      <p className="mt-0.5 opacity-90">Add <code>RESEND_API_KEY</code> or <code>SMTP_*</code> settings in <code>.env</code> and restart the backend.</p>
+                    </div>
+                  </div>
+                )
+              )}
+
+              <div className="card max-w-3xl space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60"><Mail size={18} /></div>
+                    <div>
+                      <h3 className="font-semibold">Send Mail Notification to Tutors / Users</h3>
+                      <p className="text-xs text-slate-500">Scope: <b>{activeTutorName}</b></p>
+                    </div>
+                  </div>
+                  <StatusBadge label={activeTutorName} tone="indigo" />
                 </div>
+
+                <FormInput label="Email Subject *" placeholder="e.g. Interview & Job Drive Instructions" value={mail.subject} onChange={e => setMail(p => ({ ...p, subject: e.target.value }))} />
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Message *</label>
+                  <textarea className="input h-24" placeholder="Write email content for users…" value={mail.message} onChange={e => setMail(p => ({ ...p, message: e.target.value }))} />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Attach Files</label>
+                    <label className="btn-ghost !py-1 !px-2.5 text-xs cursor-pointer">
+                      <Upload size={13} /> {mailUploading ? "Uploading…" : "Attach File"}
+                      <input type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={mailUploading} onChange={e => { uploadFiles(e.target.files, "mail"); e.target.value = ""; }} />
+                    </label>
+                  </div>
+                  {mail.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {mail.attachments.map((f, idx) => (
+                        <span key={f.key + idx} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800">
+                          <Paperclip size={12} /> {f.name}
+                          <button type="button" className="text-slate-400 hover:text-red-500" onClick={() => setMail(p => ({ ...p, attachments: p.attachments.filter((_, i) => i !== idx) }))}><Trash2 size={12} /></button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <ToggleSwitch label="Eligible User Profiles Only" checked={mail.eligibleOnly} onChange={v => setMail(p => ({ ...p, eligibleOnly: v }))} />
+                <div>
+                  <div className="mb-1 text-xs font-medium text-slate-500">Select specific users in {activeTutorName} (optional)</div>
+                  <StudentAssigner selected={mail.studentIds} onChange={ids => setMail(p => ({ ...p, studentIds: ids }))} collegeId={effCol || undefined} maxHeight="max-h-32" />
+                </div>
+                <button type="button" className="btn w-full" disabled={mailSending || mailUploading} onClick={sendTutorMail}>
+                  <Send size={15} /> {mailSending ? "Sending Mail…" : `Send Mail (${mail.studentIds.length ? `${mail.studentIds.length} Selected` : activeTutorName})`}
+                </button>
               </div>
-            )
+
+              <div className="space-y-3">
+                <h3 className="font-semibold">Email Delivery Logs ({mailLogs.data?.length ?? 0})</h3>
+                <DataTable
+                  rows={mailLogs.data ?? []}
+                  rowKey={(l: any) => l._id}
+                  searchPlaceholder="Search email, user, tutor, or subject…"
+                  searchValue={(l: any) => `${l.to ?? ""} ${l.subject ?? ""} ${l.user?.name ?? ""} ${l.collegeId?.name ?? ""}`}
+                  emptyText="No email logs recorded yet"
+                  columns={[
+                    { key: "to", label: "Recipient", render: (l: any) => <div><div className="font-medium text-xs">{l.user?.name ?? l.to}</div><div className="text-xs text-slate-500">{l.to}</div></div> },
+                    { key: "college", label: "Tutor", render: (l: any) => <span className="text-xs">{l.collegeId?.name ?? "-"}</span> },
+                    { key: "subject", label: "Subject", render: (l: any) => <span className="text-xs">{l.subject}</span> },
+                    { key: "status", label: "Status", render: (l: any) => <StatusBadge label={l.status} tone={l.status === "sent" ? "success" : l.status === "failed" ? "danger" : l.status === "skipped" ? "warning" : "info"} /> },
+                    { key: "note", label: "Delivery Note", render: (l: any) => <span className="text-xs text-slate-500">{l.sentAt ? `Sent ${fmt(l.sentAt)}` : (l.error || "Queued")}</span> },
+                  ]}
+                />
+              </div>
+            </div>
           )}
 
-          <div className="grid gap-5 lg:grid-cols-2">
-            <div className="card space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60"><Mail size={18} /></div>
-                  <div>
-                    <h3 className="font-semibold">Send Mail to Tutors / Users</h3>
-                    <p className="text-xs text-slate-500">Scope: <b>{activeTutorName}</b></p>
-                  </div>
-                </div>
-                <StatusBadge label={activeTutorName} tone="indigo" />
-              </div>
-
-              <FormInput label="Email Subject *" placeholder="e.g. Interview & Job Drive Instructions" value={mail.subject} onChange={e => setMail(p => ({ ...p, subject: e.target.value }))} />
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Message *</label>
-                <textarea className="input h-24" placeholder="Write email content for users…" value={mail.message} onChange={e => setMail(p => ({ ...p, message: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Attach Files</label>
-                  <label className="btn-ghost !py-1 !px-2.5 text-xs cursor-pointer">
-                    <Upload size={13} /> {mailUploading ? "Uploading…" : "Attach File"}
-                    <input type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={mailUploading} onChange={e => { uploadFiles(e.target.files, "mail"); e.target.value = ""; }} />
-                  </label>
-                </div>
-                {mail.attachments.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {mail.attachments.map((f, idx) => (
-                      <span key={f.key + idx} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800">
-                        <Paperclip size={12} /> {f.name}
-                        <button type="button" className="text-slate-400 hover:text-red-500" onClick={() => setMail(p => ({ ...p, attachments: p.attachments.filter((_, i) => i !== idx) }))}><Trash2 size={12} /></button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <ToggleSwitch label="Eligible User Profiles Only" checked={mail.eligibleOnly} onChange={v => setMail(p => ({ ...p, eligibleOnly: v }))} />
-              <div>
-                <div className="mb-1 text-xs font-medium text-slate-500">Select specific users in {activeTutorName} (optional)</div>
-                <StudentAssigner selected={mail.studentIds} onChange={ids => setMail(p => ({ ...p, studentIds: ids }))} collegeId={effCol || undefined} maxHeight="max-h-32" />
-              </div>
-              <button type="button" className="btn w-full" disabled={mailSending || mailUploading} onClick={sendTutorMail}>
-                <Send size={15} /> {mailSending ? "Sending Mail…" : `Send Mail (${mail.studentIds.length ? `${mail.studentIds.length} Selected` : activeTutorName})`}
-              </button>
-            </div>
-
-            <div className="card space-y-3">
-              <h3 className="font-semibold">Post New Job Drive</h3>
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                <FormInput placeholder="Company *" value={a.company ?? ""} onChange={sa("company")} />
-                <FormInput placeholder="Job Role *" value={a.role ?? ""} onChange={sa("role")} />
-              </div>
-              <textarea className="input h-20" placeholder="Job description & requirements *" value={a.description ?? ""} onChange={sa("description")} />
-              <div className="grid grid-cols-2 gap-2.5">
-                <FormInput placeholder="Package (e.g. 12 LPA)" value={a.salary ?? ""} onChange={sa("salary")} />
-                <FormInput placeholder="Location" value={a.location ?? ""} onChange={sa("location")} />
-                <FormInput type="number" step="0.1" placeholder="Min CGPA" value={a.minCgpa ?? ""} onChange={sa("minCgpa")} />
-                <FormInput type="date" value={a.deadline ?? ""} onChange={sa("deadline")} />
-              </div>
-              <FormInput label="Apply Link *" type="url" placeholder="https://company.com/careers/apply" value={a.link ?? ""} onChange={sa("link")} />
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Attach Job Brochure / JD Files</label>
-                  <label className="btn-ghost !py-1 !px-2.5 text-xs cursor-pointer">
-                    <Upload size={13} /> {annUploading ? "Uploading…" : "Attach File"}
-                    <input type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={annUploading} onChange={e => { uploadFiles(e.target.files, "ann"); e.target.value = ""; }} />
-                  </label>
-                </div>
-                {a.attachments?.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {a.attachments.map((f: AttachmentItem, idx: number) => (
-                      <span key={f.key + idx} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800">
-                        <Paperclip size={12} /> {f.name}
-                        <button type="button" className="text-slate-400 hover:text-red-500" onClick={() => setA((p: any) => ({ ...p, attachments: p.attachments.filter((_: any, i: number) => i !== idx) }))}><Trash2 size={12} /></button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <ToggleSwitch label="Eligible User Profiles Only" checked={!!a.eligibleOnly} onChange={v => setA((p: any) => ({ ...p, eligibleOnly: v }))} />
-              <div>
-                <div className="mb-1 text-xs font-medium text-slate-500">Target specific users (optional)</div>
-                <StudentAssigner selected={a.studentIds ?? []} onChange={ids => setA((p: any) => ({ ...p, studentIds: ids }))} collegeId={effCol || undefined} maxHeight="max-h-28" />
-              </div>
-              <button
-                className="btn-ghost w-full"
-                disabled={annUploading}
-                onClick={async () => {
-                  if (!a.company?.trim() || !a.role?.trim() || !a.description?.trim()) {
-                    toast.warning("Required fields", "Enter company, job role, and description.");
-                    return;
-                  }
-                  if (!a.link?.trim()) {
-                    toast.warning("Apply Link required", "Enter the job application URL before publishing.");
-                    return;
-                  }
-                  try { setPrev(await send("/placements/announcements/preview", body())); } catch (e: any) { toast.error("Preview error", e.message); }
-                }}
-              >
-                Preview Job Drive &amp; Recipient Count
-              </button>
-              {prev && (
-                <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 text-sm dark:border-indigo-900/50 dark:bg-indigo-950/30">
-                  <div className="mb-2 text-xs font-medium text-indigo-700 dark:text-indigo-300">{prev.recipients} recipient(s) in {activeTutorName}</div>
-                  <div className="prose-sm text-xs" dangerouslySetInnerHTML={{ __html: prev.html }} />
-                  <button
-                    className="btn mt-3 w-full"
-                    onClick={async () => {
-                      const ok = await confirm({ title: "Publish job drive & notify users?", description: `Will notify ${prev.recipients} user(s) in ${activeTutorName}.`, confirmLabel: "Confirm & Publish" });
-                      if (!ok) return;
-                      try {
-                        const r = await send("/placements/announcements/send", { ...body(), confirm: true });
-                        reportDelivery(r, "Job drive");
-                        setPrev(null);
-                        setA({ eligibleOnly: false, studentIds: [], attachments: [] });
-                        refreshAll();
-                      } catch (e: any) { toast.error("Publish failed", e.message); }
-                    }}
-                  >
-                    Confirm &amp; Publish Drive
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <h3 className="font-semibold">Email Delivery Logs ({mailLogs.data?.length ?? 0})</h3>
-            <DataTable
-              rows={mailLogs.data ?? []}
-              rowKey={(l: any) => l._id}
-              searchPlaceholder="Search email, user, tutor, or subject…"
-              searchValue={(l: any) => `${l.to ?? ""} ${l.subject ?? ""} ${l.user?.name ?? ""} ${l.collegeId?.name ?? ""}`}
-              emptyText="No email logs recorded yet"
-              columns={[
-                { key: "to", label: "Recipient", render: (l: any) => <div><div className="font-medium text-xs">{l.user?.name ?? l.to}</div><div className="text-xs text-slate-500">{l.to}</div></div> },
-                { key: "college", label: "Tutor", render: (l: any) => <span className="text-xs">{l.collegeId?.name ?? "-"}</span> },
-                { key: "subject", label: "Subject", render: (l: any) => <span className="text-xs">{l.subject}</span> },
-                { key: "status", label: "Status", render: (l: any) => <StatusBadge label={l.status} tone={l.status === "sent" ? "success" : l.status === "failed" ? "danger" : l.status === "skipped" ? "warning" : "info"} /> },
-                { key: "note", label: "Delivery Note", render: (l: any) => <span className="text-xs text-slate-500">{l.sentAt ? `Sent ${fmt(l.sentAt)}` : (l.error || "Queued")}</span> },
-              ]}
-            />
-          </div>
-
-          <div className="card space-y-3">
-            <h3 className="font-semibold">Posted Job Drives ({ann.data?.length ?? 0})</h3>
-            {!ann.data?.length ? (
-              <EmptyState text="No job drives published yet" />
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {ann.data.map((x: any) => (
-                  <div key={x._id} className="flex items-start justify-between gap-3 py-3 text-sm">
-                    <div className="space-y-1">
-                      <div className="font-semibold">
-                        {x.company} — {x.role}
-                        {x.collegeId?.name && <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">{x.collegeId.name}</span>}
-                        <span className="ml-2 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">{x.applicationsCount ?? 0} Applicant(s)</span>
-                      </div>
-                      <div className="text-xs text-slate-500">{x.salary || "-"} {x.location && `· ${x.location}`} {x.deadline && `· apply by ${fmt(x.deadline)}`}</div>
-                      {x.link && (
-                        <a href={normalizeApplyUrl(x.link)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline dark:text-indigo-400">
-                          <ExternalLink size={11} /> {x.link}
-                        </a>
-                      )}
+          {driveTab === "placement" && (
+            <div className="space-y-5">
+              <div className="card max-w-3xl space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60"><Briefcase size={18} /></div>
+                    <div>
+                      <h3 className="font-semibold">Post Job Drive (Login Placement Notification)</h3>
+                      <p className="text-xs text-slate-500">Publishes the job post to user logins with an external Apply Link</p>
                     </div>
-                    <DropdownMenu actions={[{ label: "Edit", onClick: () => setEditAnn({ ...x, deadline: x.deadline ? String(x.deadline).slice(0, 10) : "" }) }, { label: "Delete", danger: true, onClick: () => delAnn(x._id) }]} />
                   </div>
-                ))}
+                  <StatusBadge label={activeTutorName} tone="indigo" />
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <FormInput placeholder="Company *" value={a.company ?? ""} onChange={sa("company")} />
+                  <FormInput placeholder="Job Role *" value={a.role ?? ""} onChange={sa("role")} />
+                </div>
+                <textarea className="input h-20" placeholder="Job description & requirements *" value={a.description ?? ""} onChange={sa("description")} />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <FormInput placeholder="Package (e.g. 12 LPA)" value={a.salary ?? ""} onChange={sa("salary")} />
+                  <FormInput placeholder="Location" value={a.location ?? ""} onChange={sa("location")} />
+                  <FormInput type="number" step="0.1" placeholder="Min CGPA" value={a.minCgpa ?? ""} onChange={sa("minCgpa")} />
+                  <FormInput type="date" value={a.deadline ?? ""} onChange={sa("deadline")} />
+                </div>
+                <FormInput label="Apply Link *" type="url" placeholder="https://company.com/careers/apply" value={a.link ?? ""} onChange={sa("link")} />
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Attach Job Brochure / JD Files</label>
+                    <label className="btn-ghost !py-1 !px-2.5 text-xs cursor-pointer">
+                      <Upload size={13} /> {annUploading ? "Uploading…" : "Attach File"}
+                      <input type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={annUploading} onChange={e => { uploadFiles(e.target.files, "ann"); e.target.value = ""; }} />
+                    </label>
+                  </div>
+                  {a.attachments?.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {a.attachments.map((f: AttachmentItem, idx: number) => (
+                        <span key={f.key + idx} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800">
+                          <Paperclip size={12} /> {f.name}
+                          <button type="button" className="text-slate-400 hover:text-red-500" onClick={() => setA((p: any) => ({ ...p, attachments: p.attachments.filter((_: any, i: number) => i !== idx) }))}><Trash2 size={12} /></button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <ToggleSwitch label="Eligible User Profiles Only" checked={!!a.eligibleOnly} onChange={v => setA((p: any) => ({ ...p, eligibleOnly: v }))} />
+                <div>
+                  <div className="mb-1 text-xs font-medium text-slate-500">Target specific users (optional)</div>
+                  <StudentAssigner selected={a.studentIds ?? []} onChange={ids => setA((p: any) => ({ ...p, studentIds: ids }))} collegeId={effCol || undefined} maxHeight="max-h-28" />
+                </div>
+                <button
+                  className="btn-ghost w-full"
+                  disabled={annUploading}
+                  onClick={async () => {
+                    if (!a.company?.trim() || !a.role?.trim() || !a.description?.trim()) {
+                      toast.warning("Required fields", "Enter company, job role, and description.");
+                      return;
+                    }
+                    if (!a.link?.trim()) {
+                      toast.warning("Apply Link required", "Enter the job application URL before publishing.");
+                      return;
+                    }
+                    try { setPrev(await send("/placements/announcements/preview", body())); } catch (e: any) { toast.error("Preview error", e.message); }
+                  }}
+                >
+                  Preview Job Drive &amp; Recipient Count
+                </button>
+                {prev && (
+                  <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 text-sm dark:border-indigo-900/50 dark:bg-indigo-950/30">
+                    <div className="mb-2 text-xs font-medium text-indigo-700 dark:text-indigo-300">{prev.recipients} recipient(s) in {activeTutorName}</div>
+                    <div className="prose-sm text-xs" dangerouslySetInnerHTML={{ __html: prev.html }} />
+                    <button
+                      className="btn mt-3 w-full"
+                      onClick={async () => {
+                        const ok = await confirm({ title: "Publish job drive & notify users?", description: `Will notify ${prev.recipients} user(s) in ${activeTutorName}.`, confirmLabel: "Confirm & Publish" });
+                        if (!ok) return;
+                        try {
+                          const r = await send("/placements/announcements/send", { ...body(), confirm: true });
+                          reportDelivery(r, "Job drive");
+                          setPrev(null);
+                          setA({ eligibleOnly: false, studentIds: [], attachments: [] });
+                          refreshAll();
+                        } catch (e: any) { toast.error("Publish failed", e.message); }
+                      }}
+                    >
+                      Confirm &amp; Publish Drive
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+
+              <div className="card space-y-3">
+                <h3 className="font-semibold">Posted Job Drives ({ann.data?.length ?? 0})</h3>
+                {!ann.data?.length ? (
+                  <EmptyState text="No job drives published yet" />
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {ann.data.map((x: any) => (
+                      <div key={x._id} className="flex items-start justify-between gap-3 py-3 text-sm">
+                        <div className="space-y-1">
+                          <div className="font-semibold">
+                            {x.company} — {x.role}
+                            {x.collegeId?.name && <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">{x.collegeId.name}</span>}
+                            <span className="ml-2 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">{x.applicationsCount ?? 0} Applicant(s)</span>
+                          </div>
+                          <div className="text-xs text-slate-500">{x.salary || "-"} {x.location && `· ${x.location}`} {x.deadline && `· apply by ${fmt(x.deadline)}`}</div>
+                          {x.link && (
+                            <a href={normalizeApplyUrl(x.link)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline dark:text-indigo-400">
+                              <ExternalLink size={11} /> {x.link}
+                            </a>
+                          )}
+                        </div>
+                        <DropdownMenu actions={[{ label: "Edit", onClick: () => setEditAnn({ ...x, deadline: x.deadline ? String(x.deadline).slice(0, 10) : "" }) }, { label: "Delete", danger: true, onClick: () => delAnn(x._id) }]} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

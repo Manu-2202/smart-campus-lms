@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { io, Socket } from "socket.io-client";
 import {
-  Camera, CameraOff, Copy, Hand, Maximize2, MessageSquare, Mic, MicOff,
+  AlertTriangle, Camera, CameraOff, Copy, Hand, Maximize2, MessageSquare, Mic, MicOff,
   Minimize2, MonitorUp, PhoneOff, Radio, Send, Users, Video, X,
 } from "lucide-react";
 import { get, send, uploadRaw } from "../lib/api";
@@ -167,6 +167,10 @@ export default function LiveClassRoom() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordingActive, setRecordingActive] = useState(false);
   const [savingRec, setSavingRec] = useState(false);
+  const [overtimeStage, setOvertimeStage] = useState<0 | 1 | 2>(0);
+  const [overtimeCountdownSec, setOvertimeCountdownSec] = useState(0);
+  const overtimeStageRef = useRef<0 | 1 | 2 | 3>(0);
+  const joinedAtRef = useRef<number>(0);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
@@ -209,10 +213,52 @@ export default function LiveClassRoom() {
   }, [classId, me]);
 
   useEffect(() => {
-    if (!joined) return;
-    const iv = window.setInterval(() => setElapsedSec(s => s + 1), 1000);
+    if (!joined) {
+      overtimeStageRef.current = 0;
+      setOvertimeStage(0);
+      setOvertimeCountdownSec(0);
+      return;
+    }
+    if (!joinedAtRef.current) joinedAtRef.current = Date.now();
+    const endTs = cls?.endTime
+      ? new Date(cls.endTime).getTime()
+      : cls?.scheduledAt
+        ? new Date(cls.scheduledAt).getTime() + (cls.durationMin || 60) * 60_000
+        : 0;
+
+    const tick = () => {
+      setElapsedSec(s => s + 1);
+      if (!endTs || Number.isNaN(endTs)) return;
+      const now = Date.now();
+      const warn2At = joinedAtRef.current >= endTs + 10 * 60_000
+        ? joinedAtRef.current + 10 * 60_000
+        : endTs + 10 * 60_000;
+      const cutAt = warn2At + 60_000;
+
+      if (now >= cutAt && overtimeStageRef.current < 3) {
+        overtimeStageRef.current = 3;
+        toast.error("Call ended automatically", "Overtime limit reached after 2nd warning.");
+        void handleLeaveOrEnd(staff);
+      } else if (now >= warn2At) {
+        if (overtimeStageRef.current < 2) {
+          overtimeStageRef.current = 2;
+          setOvertimeStage(2);
+          toast.error("2nd Warning (Final Notice)", "10 minutes past scheduled end time. Call will cut in 60 seconds.");
+        }
+        setOvertimeCountdownSec(Math.max(0, Math.ceil((cutAt - now) / 1000)));
+      } else if (now >= endTs) {
+        if (overtimeStageRef.current < 1) {
+          overtimeStageRef.current = 1;
+          setOvertimeStage(1);
+          toast.warning("1st Warning: Class time completed", "Scheduled end time reached. 2nd warning in 10 minutes.");
+        }
+        setOvertimeCountdownSec(Math.max(0, Math.ceil((warn2At - now) / 1000)));
+      }
+    };
+
+    const iv = window.setInterval(tick, 1000);
     return () => window.clearInterval(iv);
-  }, [joined]);
+  }, [joined, cls?.endTime, cls?.scheduledAt, cls?.durationMin, staff]);
 
   const stopRecorderAndUpload = async (markCompleted = false): Promise<boolean> => {
     if (recTimerRef.current) { window.clearInterval(recTimerRef.current); recTimerRef.current = null; }
@@ -566,6 +612,7 @@ export default function LiveClassRoom() {
             return;
           }
           setJoined(true);
+          joinedAtRef.current = Date.now();
           socket.emit("class:media-state", { classId, mic: curMic, cam: curCam, sharing: sharingRef.current });
           if (staff) {
             send(`/online-classes/${classId}`, { status: "live" }, "PATCH").catch(() => {});
@@ -901,6 +948,46 @@ export default function LiveClassRoom() {
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Main Google Meet Video Stage */}
         <div className="flex flex-1 flex-col justify-between p-2.5 sm:p-4 md:p-5 overflow-hidden">
+          {overtimeStage === 1 && (
+            <div className="mb-2.5 shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs text-amber-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle size={15} className="shrink-0 text-amber-400" />
+                <span>
+                  <b>1st Warning:</b> Scheduled class time completed. 2nd warning in <b className="font-mono">{fmtClockSec(overtimeCountdownSec)}</b> before auto-hangup.
+                </span>
+              </div>
+              {staff && (
+                <button
+                  type="button"
+                  onClick={() => void handleLeaveOrEnd(true)}
+                  className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                >
+                  End Class Now
+                </button>
+              )}
+            </div>
+          )}
+
+          {overtimeStage === 2 && (
+            <div className="mb-2.5 shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/50 bg-red-600/25 px-3.5 py-2.5 text-xs text-red-100 shadow-lg">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle size={16} className="shrink-0 animate-pulse text-red-400" />
+                <span>
+                  <b>2nd Warning (Final):</b> 10 minutes overtime reached. Call will cut automatically in <b className="font-mono text-sm text-white">{overtimeCountdownSec}s</b>.
+                </span>
+              </div>
+              {staff && (
+                <button
+                  type="button"
+                  onClick={() => void handleLeaveOrEnd(true)}
+                  className="rounded-lg bg-red-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-red-400"
+                >
+                  End &amp; Save Now
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="relative flex-1 min-h-0 flex flex-col justify-center overflow-y-auto">
             {sharing && (
               <div className="mb-3 overflow-hidden rounded-2xl border border-indigo-500/40 bg-black shrink-0">

@@ -433,10 +433,8 @@ r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) =
 
     if (notifyUsers && g.users.length) {
       const popForMail = await OnlineClass.findById(oc._id).populate("collegeId", "name code");
-      const stats = await deliverClassInvitations(popForMail, g.users);
-      emailSent += stats.emailSent;
-      emailSkipped += stats.emailSkipped;
-      emailFailed += stats.emailFailed;
+      // Send invitation emails asynchronously so creating the LMS class never hangs or times out
+      void deliverClassInvitations(popForMail, g.users).catch(() => {});
     }
     emitCollege(String(g.cid), "online_class:created", { id: String(oc._id), title: oc.title });
   }

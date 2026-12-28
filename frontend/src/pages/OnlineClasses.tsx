@@ -316,7 +316,7 @@ export default function OnlineClasses() {
     try {
       const res = await send("/online-classes", {
         ...(activeCol ? { collegeId: activeCol } : {}),
-        createGoogleMeet: !!f.createGoogleMeet,
+        createGoogleMeet: false,
         idempotencyKey,
         title: f.title.trim(),
         subject: f.subject.trim(),
@@ -609,19 +609,10 @@ export default function OnlineClasses() {
 
       <ToggleSwitch
         label="Send Student Invitations & Notifications"
-        description="Automatically deliver the live classroom joining link to enrolled students."
+        description="Automatically notify enrolled students with the live LMS classroom link."
         checked={!!f.notifyUsers}
         onChange={v => setF((p: any) => ({ ...p, notifyUsers: v }))}
       />
-
-      {gConf?.configured && (
-        <ToggleSwitch
-          label="Also generate external Google Meet link (optional)"
-          description="Attach a secondary Google Calendar Meet link alongside the LMS classroom."
-          checked={!!f.createGoogleMeet}
-          onChange={v => setF((p: any) => ({ ...p, createGoogleMeet: v }))}
-        />
-      )}
 
       <div className="flex items-center justify-end gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
         {insideModal && (
@@ -656,20 +647,6 @@ export default function OnlineClasses() {
               <option value="">All Tutors</option>
               {colleges.data?.map((c: any) => <option key={c._id} value={c._id}>{c.name}</option>)}
             </select>
-          )}
-          {staff && (
-            <button
-              type="button"
-              onClick={() => setSetupOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                gConf?.configured
-                  ? "border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300"
-                  : "border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100/70 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300"
-              }`}
-            >
-              <span className={`h-1.5 w-1.5 rounded-full ${gConf?.configured ? "bg-emerald-500" : "bg-amber-500"}`} />
-              {gConf?.configured ? "Google Meet Connected" : "Google Setup"}
-            </button>
           )}
           {staff && (activeTab === "all") && (
             <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-[#111114]">
@@ -1362,7 +1339,7 @@ export default function OnlineClasses() {
         <Modal
           onClose={() => { if (!busy) setCreateModalOpen(false); }}
           title="Create New Class"
-          subtitle="Generate a Google Meet conference link via Google Calendar API and assign students."
+          subtitle="Create a live class directly inside Smart Campus LMS with automatic recording."
           size="lg"
         >
           {renderCreateForm(true)}

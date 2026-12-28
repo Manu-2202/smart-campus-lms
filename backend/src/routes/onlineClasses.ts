@@ -706,6 +706,7 @@ r.post("/:id/recording", requireRole(...staff), express.raw({ type: () => true, 
   const cleanName = path.basename(rawName).replace(/[^\w.\- ]/g, "_").trim() || "recording.webm";
   const ext = path.extname(cleanName).toLowerCase() || ".webm";
   const durationSec = Math.max(0, Math.round(Number(req.query.durationSec || 0)));
+  const sessionKey = req.query.sessionKey ? String(req.query.sessionKey).trim().slice(0, 64) : "";
   const contentType = ext === ".mp4" ? "video/mp4" : "video/webm";
 
   let key = "";
@@ -727,31 +728,63 @@ r.post("/:id/recording", requireRole(...staff), express.raw({ type: () => true, 
     key = `gridfs:${String(gridId)}`;
   }
 
-  const recId = oid(crypto.randomBytes(12).toString("hex"));
-  const playbackUrl = `/api/online-classes/${String(existing!._id)}/recording/${String(recId)}`;
-  const recEntry = {
-    _id: recId,
-    name: cleanName,
-    key,
-    url: playbackUrl,
-    durationSec,
-    sizeBytes: buf.length,
-    recordedAt: new Date(),
-    recordedBy: oid(req.user!.id),
-  };
-
   const defaultColleges = existing!.publishedCollegeIds?.length ? existing!.publishedCollegeIds : [existing!.collegeId];
-  const updated = await OnlineClass.findByIdAndUpdate(
-    req.params.id,
-    {
-      $push: { recordings: recEntry },
-      $set: { publishedCollegeIds: defaultColleges },
-    },
-    { new: true }
-  )
-    .populate("collegeId", "name code")
-    .populate("publishedCollegeIds", "name code")
-    .populate("instructor", "name email");
+  const existingRec = sessionKey ? (existing!.recordings ?? []).find((x: any) => x.sessionKey === sessionKey) : undefined;
+
+  let recEntry: any;
+  let updated: any;
+  if (existingRec) {
+    const oldKey = String((existingRec as any).key || "");
+    updated = await OnlineClass.findOneAndUpdate(
+      { _id: req.params.id, "recordings._id": (existingRec as any)._id },
+      {
+        $set: {
+          "recordings.$.name": cleanName,
+          "recordings.$.key": key,
+          "recordings.$.durationSec": durationSec,
+          "recordings.$.sizeBytes": buf.length,
+          "recordings.$.recordedAt": new Date(),
+          publishedCollegeIds: defaultColleges,
+        },
+      },
+      { new: true }
+    )
+      .populate("collegeId", "name code")
+      .populate("publishedCollegeIds", "name code")
+      .populate("instructor", "name email");
+    recEntry = (updated?.recordings ?? []).find((x: any) => String(x._id) === String((existingRec as any)._id)) ?? existingRec;
+    if (oldKey && oldKey !== key && oldKey.startsWith("gridfs:")) {
+      const oldFid = oldKey.slice(7);
+      if (mongoose.isValidObjectId(oldFid)) {
+        await recordingBucket().delete(new mongoose.Types.ObjectId(oldFid)).catch(() => {});
+      }
+    }
+  } else {
+    const recId = oid(crypto.randomBytes(12).toString("hex"));
+    const playbackUrl = `/api/online-classes/${String(existing!._id)}/recording/${String(recId)}`;
+    recEntry = {
+      _id: recId,
+      ...(sessionKey ? { sessionKey } : {}),
+      name: cleanName,
+      key,
+      url: playbackUrl,
+      durationSec,
+      sizeBytes: buf.length,
+      recordedAt: new Date(),
+      recordedBy: oid(req.user!.id),
+    };
+    updated = await OnlineClass.findByIdAndUpdate(
+      req.params.id,
+      {
+        $push: { recordings: recEntry },
+        $set: { publishedCollegeIds: defaultColleges },
+      },
+      { new: true }
+    )
+      .populate("collegeId", "name code")
+      .populate("publishedCollegeIds", "name code")
+      .populate("instructor", "name email");
+  }
 
   await audit(req, "online_class.recording_saved", "OnlineClass", req.params.id, { sizeBytes: buf.length, durationSec });
   ok(res, { recording: recEntry, item: updated });

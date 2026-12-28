@@ -503,13 +503,24 @@ test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel,
   // Recording upload, Publish Class default-college & Super Admin multi-college publish
   const recUp = await admA.req(
     "POST",
-    `/api/online-classes/${ocId}/recording?durationSec=42&filename=lecture.webm`,
+    `/api/online-classes/${ocId}/recording?durationSec=10&filename=lecture.webm&sessionKey=live-sess-1`,
     undefined,
-    { buf: Buffer.from("WEBM_MOCK_RECORDING_BYTES"), type: "video/webm;codecs=vp8,opus" }
+    { buf: Buffer.from("WEBM_MOCK_PARTIAL"), type: "video/webm;codecs=vp8,opus" }
   );
   assert.equal(recUp.status, 200);
   const recId = recUp.json.data.recording._id;
   assert.ok(recId);
+
+  // Checkpoint update with the same sessionKey updates the same recording in-place rather than creating duplicates
+  const recUpCheckpoint = await admA.req(
+    "POST",
+    `/api/online-classes/${ocId}/recording?durationSec=42&filename=lecture.webm&sessionKey=live-sess-1`,
+    undefined,
+    { buf: Buffer.from("WEBM_MOCK_RECORDING_BYTES"), type: "video/webm;codecs=vp8,opus" }
+  );
+  assert.equal(recUpCheckpoint.status, 200);
+  assert.equal(String(recUpCheckpoint.json.data.recording._id), String(recId));
+  assert.equal(recUpCheckpoint.json.data.item.recordings.length, 1);
 
   // Admin A sees it in Publish Class; Admin B cannot
   const listA = await admA.req("GET", "/api/online-classes/recordings/list");

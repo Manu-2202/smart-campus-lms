@@ -198,6 +198,8 @@ export default function LiveClassRoom() {
   const recCamVideoElRef = useRef<HTMLVideoElement | null>(null);
   const recScreenVideoElRef = useRef<HTMLVideoElement | null>(null);
   const recStartTsRef = useRef<number>(0);
+  const recSessionKeyRef = useRef<string>("");
+  const recFirstFlushRef = useRef<number | null>(null);
   const micOnRef = useRef(true);
   const camOnRef = useRef(true);
   const sharingRef = useRef(false);
@@ -257,7 +259,7 @@ export default function LiveClassRoom() {
           overtimeStageRef.current = 1;
           setOvertimeStage(1);
           toast.warning("1st Warning: Class time completed", "Scheduled end time reached — saving auto-recording to Publish Class. 2nd warning in 10 minutes.");
-          if (staff) void stopRecorderAndUpload(false, true);
+          if (staffRef.current) void uploadCheckpoint(true);
         }
         setOvertimeCountdownSec(Math.max(0, Math.ceil((warn2At - now) / 1000)));
       }
@@ -267,13 +269,39 @@ export default function LiveClassRoom() {
     return () => window.clearInterval(iv);
   }, [joined, cls?.endTime, cls?.scheduledAt, cls?.durationMin, staff]);
 
+  const uploadCheckpoint = async (markEndSaved = false): Promise<boolean> => {
+    if (savingRecRef.current || !recChunksRef.current.length || !recSessionKeyRef.current) return false;
+    const blob = new Blob(recChunksRef.current, { type: "video/webm" });
+    if (!blob.size) return false;
+    savingRecRef.current = true;
+    const durationSec = Math.max(1, Math.round((Date.now() - recStartTsRef.current) / 1000));
+    const safeTitle = String(clsRef.current?.title || "class-recording").replace(/[^\w.\- ]/g, "_").trim() || "class-recording";
+    try {
+      const file = new File([blob], `${safeTitle}.webm`, { type: "video/webm" });
+      await uploadRaw(
+        `/online-classes/${classId}/recording?durationSec=${durationSec}&filename=${encodeURIComponent(`${safeTitle}.webm`)}&sessionKey=${encodeURIComponent(recSessionKeyRef.current)}`,
+        file
+      );
+      if (markEndSaved) setAutoSavedAtEnd(true);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      savingRecRef.current = false;
+    }
+  };
+
   const stopRecorderAndUpload = async (markCompleted = false, restartAfter = false): Promise<boolean> => {
-    if (savingRecRef.current) return false;
+    if (recFirstFlushRef.current) { window.clearTimeout(recFirstFlushRef.current); recFirstFlushRef.current = null; }
     if (recTimerRef.current) { window.clearInterval(recTimerRef.current); recTimerRef.current = null; }
     if (recDrawIntervalRef.current) { window.clearInterval(recDrawIntervalRef.current); recDrawIntervalRef.current = null; }
 
     const rec = recorderRef.current;
     if (!rec) return false;
+    for (let i = 0; i < 40 && savingRecRef.current; i++) {
+      await new Promise(r => setTimeout(r, 150));
+    }
+    if (savingRecRef.current) return false;
     savingRecRef.current = true;
     recorderRef.current = null;
     setRecordingActive(false);
@@ -307,17 +335,21 @@ export default function LiveClassRoom() {
     if (!blob || blob.size === 0) {
       savingRecRef.current = false;
       recChunksRef.current = [];
+      if (!restartAfter) {
+        toast.warning("No recording data captured", "Try keeping the class live for a few seconds before ending.");
+      }
       if (restartAfter && clsRef.current) startAutoRecording(clsRef.current);
       return false;
     }
 
     const durationSec = Math.max(1, Math.round((Date.now() - recStartTsRef.current) / 1000));
     const safeTitle = String(clsRef.current?.title || "class-recording").replace(/[^\w.\- ]/g, "_").trim() || "class-recording";
+    const skParam = recSessionKeyRef.current ? `&sessionKey=${encodeURIComponent(recSessionKeyRef.current)}` : "";
     setSavingRec(true);
     try {
       const file = new File([blob], `${safeTitle}.webm`, { type: "video/webm" });
       await uploadRaw(
-        `/online-classes/${classId}/recording?durationSec=${durationSec}&filename=${encodeURIComponent(`${safeTitle}.webm`)}`,
+        `/online-classes/${classId}/recording?durationSec=${durationSec}&filename=${encodeURIComponent(`${safeTitle}.webm`)}${skParam}`,
         file
       );
       if (markCompleted) {
@@ -465,7 +497,7 @@ export default function LiveClassRoom() {
       try {
         mr = new MediaRecorder(outStream, {
           ...(mime ? { mimeType: mime } : {}),
-          videoBitsPerSecond: 600_000,
+          videoBitsPerSecond: 350_000,
           ...(outStream.getAudioTracks().length > 0 ? { audioBitsPerSecond: 64_000 } : {}),
         });
       } catch {
@@ -477,7 +509,14 @@ export default function LiveClassRoom() {
       mr.start(1000);
       recorderRef.current = mr;
       recStartTsRef.current = Date.now();
+      recSessionKeyRef.current = typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setRecordingActive(true);
+
+      // Persist early at 8s and every 20s in-place so recordings are never lost if a tab closes unexpectedly
+      recFirstFlushRef.current = window.setTimeout(() => { void uploadCheckpoint(false); }, 8000);
+      recTimerRef.current = window.setInterval(() => { void uploadCheckpoint(false); }, 20000);
 
       // Safety fallback: if muxing audio caused 0 chunks after 3.5s, switch to guaranteed video-only WebM
       if (outStream.getAudioTracks().length > 0) {
@@ -489,7 +528,7 @@ export default function LiveClassRoom() {
             try {
               const mr2 = new MediaRecorder(videoOnly, {
                 ...(vMime ? { mimeType: vMime } : {}),
-                videoBitsPerSecond: 600_000,
+                videoBitsPerSecond: 350_000,
               });
               mr2.ondataavailable = ev => {
                 if (ev.data && ev.data.size > 0) recChunksRef.current.push(ev.data);

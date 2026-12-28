@@ -638,6 +638,7 @@ const onlineClassSchema = new Schema({
   durationMin: { type: Number, default: 60 },
   assignedUsers: [ref("User")],
   recordings: [{
+    sessionKey: String,
     name: String,
     key: String,
     url: String,

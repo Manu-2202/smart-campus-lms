@@ -1,5 +1,5 @@
 import { Navigate, Outlet, Route, Routes } from "react-router-dom";
-import { Component, ErrorInfo, ReactNode, useEffect, useState } from "react";
+import { Component, ErrorInfo, ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { isDeptLeader, isStaff, isSuperAdmin, useAuth } from "./lib/auth";
 import { ThemeProvider, useTheme } from "./lib/theme";
@@ -7,21 +7,22 @@ import { get, send } from "./lib/api";
 import { Sidebar } from "./components/Sidebar";
 import { Header } from "./components/Header";
 import Login from "./pages/Login";
-import Dashboard from "./pages/Dashboard";
-import Colleges from "./pages/Colleges";
-import Assignments from "./pages/Assignments";
-import ExamRoom from "./pages/ExamRoom";
-import InterviewRoom from "./pages/InterviewRoom";
-import VirtualInterviews from "./pages/VirtualInterviews";
-import Results from "./pages/Results";
-import Videos from "./pages/Videos";
-import Placements from "./pages/Placements";
-import LiveCams from "./pages/LiveCams";
-import Logs from "./pages/Logs";
-import LiveClassRoom from "./pages/LiveClassRoom";
-import Manage from "./pages/Manage";
-import OnlineClasses from "./pages/OnlineClasses";
-import Profile from "./pages/Profile";
+
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Colleges = lazy(() => import("./pages/Colleges"));
+const Assignments = lazy(() => import("./pages/Assignments"));
+const ExamRoom = lazy(() => import("./pages/ExamRoom"));
+const InterviewRoom = lazy(() => import("./pages/InterviewRoom"));
+const VirtualInterviews = lazy(() => import("./pages/VirtualInterviews"));
+const Results = lazy(() => import("./pages/Results"));
+const Videos = lazy(() => import("./pages/Videos"));
+const Placements = lazy(() => import("./pages/Placements"));
+const LiveCams = lazy(() => import("./pages/LiveCams"));
+const Logs = lazy(() => import("./pages/Logs"));
+const LiveClassRoom = lazy(() => import("./pages/LiveClassRoom"));
+const Manage = lazy(() => import("./pages/Manage"));
+const OnlineClasses = lazy(() => import("./pages/OnlineClasses"));
+const Profile = lazy(() => import("./pages/Profile"));
 
 function Shell() {
   const { me, loading } = useAuth();
@@ -118,28 +119,36 @@ export default function App() {
   return (
     <ThemeProvider>
       <AppErrorBoundary>
-        <Routes>
-      <Route path="/login" element={<Login />} />
-      <Route path="/exam/:attemptId" element={<ExamRoom />} />
-      <Route path="/interview/:interviewId" element={<InterviewRoom />} />
-      <Route path="/class/:classId" element={<LiveClassRoom />} />
-      <Route element={<Shell />}>
-        <Route index element={<Dashboard />} />
-        <Route path="colleges" element={<Guard ok={isSuperAdmin(me?.role)}><Colleges /></Guard>} />
-        <Route path="assignments" element={<Assignments />} />
-        <Route path="online-classes" element={<OnlineClasses />} />
-        <Route path="interviews" element={<VirtualInterviews />} />
-        <Route path="videos" element={<Videos />} />
-        <Route path="exams" element={<Navigate to={isStaff(me?.role) ? "/manage" : "/"} replace />} />
-        <Route path="results" element={<Results />} />
-        <Route path="placements" element={<Placements />} />
-        <Route path="monitor" element={<Guard ok={isStaff(me?.role)}><LiveCams initialTab="performance" /></Guard>} />
-        <Route path="cams" element={<Guard ok={isStaff(me?.role)}><LiveCams /></Guard>} />
-        <Route path="logs" element={<Guard ok={isDeptLeader(me?.role)}><Logs /></Guard>} />
-        <Route path="manage" element={<Guard ok={isStaff(me?.role)}><Manage /></Guard>} />
-        <Route path="profile" element={<Profile />} />
-      </Route>
-    </Routes>
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-[#FAFAFA] dark:bg-[#09090B]">
+              <div className="h-8 w-8 animate-spin rounded-full border-4 border-indigo-600 border-t-transparent" />
+            </div>
+          }
+        >
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/exam/:attemptId" element={<ExamRoom />} />
+            <Route path="/interview/:interviewId" element={<InterviewRoom />} />
+            <Route path="/class/:classId" element={<LiveClassRoom />} />
+            <Route element={<Shell />}>
+              <Route index element={<Dashboard />} />
+              <Route path="colleges" element={<Guard ok={isSuperAdmin(me?.role)}><Colleges /></Guard>} />
+              <Route path="assignments" element={<Assignments />} />
+              <Route path="online-classes" element={<OnlineClasses />} />
+              <Route path="interviews" element={<VirtualInterviews />} />
+              <Route path="videos" element={<Videos />} />
+              <Route path="exams" element={<Navigate to={isStaff(me?.role) ? "/manage" : "/"} replace />} />
+              <Route path="results" element={<Results />} />
+              <Route path="placements" element={<Placements />} />
+              <Route path="monitor" element={<Guard ok={isStaff(me?.role)}><LiveCams initialTab="performance" /></Guard>} />
+              <Route path="cams" element={<Guard ok={isStaff(me?.role)}><LiveCams /></Guard>} />
+              <Route path="logs" element={<Guard ok={isDeptLeader(me?.role)}><Logs /></Guard>} />
+              <Route path="manage" element={<Guard ok={isStaff(me?.role)}><Manage /></Guard>} />
+              <Route path="profile" element={<Profile />} />
+            </Route>
+          </Routes>
+        </Suspense>
       </AppErrorBoundary>
     </ThemeProvider>
   );

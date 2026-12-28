@@ -211,8 +211,9 @@ export function initSockets(server: http.Server) {
       try {
         const oc = await OnlineClass.findById(classId).lean();
         if (!oc || oc.status === "cancelled") return cb?.({ ok: false });
-        if (u.role !== "super_admin" && String(oc.collegeId) !== String(u.collegeId)) return cb?.({ ok: false });
-        if (u.role === "student" && Array.isArray(oc.assignedUsers) && oc.assignedUsers.length > 0 && !oc.assignedUsers.some(id => String(id) === u.id)) {
+        const isAssignedStu = u.role === "student" && Array.isArray(oc.assignedUsers) && oc.assignedUsers.some(id => String(id) === u.id);
+        if (u.role !== "super_admin" && !isAssignedStu && String(oc.collegeId) !== String(u.collegeId)) return cb?.({ ok: false });
+        if (u.role === "student" && Array.isArray(oc.assignedUsers) && oc.assignedUsers.length > 0 && !isAssignedStu) {
           return cb?.({ ok: false });
         }
         const room = `class:${classId}`;
@@ -227,21 +228,21 @@ export function initSockets(server: http.Server) {
           }
         }
         s.join(room);
-        if (!(s.data as any).classMedia) (s.data as any).classMedia = { mic: true, cam: true, hand: false };
+        if (!(s.data as any).classMedia) (s.data as any).classMedia = { mic: true, cam: true, sharing: false, hand: false };
         const seenUserIds = new Set<string>([String(u.id)]);
-        const peers: { socketId: string; userId: string; name: string; role: string; mic: boolean; cam: boolean; hand: boolean }[] = [];
+        const peers: { socketId: string; userId: string; name: string; role: string; mic: boolean; cam: boolean; sharing: boolean; hand: boolean }[] = [];
         for (const sid of io?.sockets.adapter.rooms.get(room) ?? []) {
           if (sid === s.id) continue;
           const sock = io?.sockets.sockets.get(sid);
           const pu = (sock?.data as any)?.user;
           if (pu && !seenUserIds.has(String(pu.id))) {
             seenUserIds.add(String(pu.id));
-            const m = (sock?.data as any)?.classMedia ?? { mic: true, cam: true, hand: false };
-            peers.push({ socketId: sid, userId: pu.id, name: pu.name, role: pu.role, mic: !!m.mic, cam: !!m.cam, hand: !!m.hand });
+            const m = (sock?.data as any)?.classMedia ?? { mic: true, cam: true, sharing: false, hand: false };
+            peers.push({ socketId: sid, userId: pu.id, name: pu.name, role: pu.role, mic: !!m.mic, cam: !!m.cam, sharing: !!m.sharing, hand: !!m.hand });
           }
         }
         const curM = (s.data as any).classMedia;
-        s.to(room).emit("class:peer-joined", { socketId: s.id, userId: u.id, name: u.name, role: u.role, mic: !!curM.mic, cam: !!curM.cam, hand: !!curM.hand });
+        s.to(room).emit("class:peer-joined", { socketId: s.id, userId: u.id, name: u.name, role: u.role, mic: !!curM.mic, cam: !!curM.cam, sharing: !!curM.sharing, hand: !!curM.hand });
         cb?.({ ok: true, peers });
       } catch {
         cb?.({ ok: false });
@@ -262,9 +263,9 @@ export function initSockets(server: http.Server) {
     s.on("class:ice", (d: { to: string; candidate: any }) => {
       if (d?.to) io?.to(d.to).emit("class:ice", { from: s.id, candidate: d.candidate });
     });
-    s.on("class:media-state", (d: { classId: string; mic: boolean; cam: boolean }) => {
-      (s.data as any).classMedia = { ...((s.data as any).classMedia ?? {}), mic: !!d.mic, cam: !!d.cam };
-      if (d?.classId) s.to(`class:${d.classId}`).emit("class:media-state", { socketId: s.id, mic: !!d.mic, cam: !!d.cam });
+    s.on("class:media-state", (d: { classId: string; mic: boolean; cam: boolean; sharing?: boolean }) => {
+      (s.data as any).classMedia = { ...((s.data as any).classMedia ?? {}), mic: !!d.mic, cam: !!d.cam, sharing: !!d.sharing };
+      if (d?.classId) s.to(`class:${d.classId}`).emit("class:media-state", { socketId: s.id, mic: !!d.mic, cam: !!d.cam, sharing: !!d.sharing });
     });
     s.on("class:hand", (d: { classId: string; raised: boolean }) => {
       (s.data as any).classMedia = { ...((s.data as any).classMedia ?? {}), hand: !!d.raised };

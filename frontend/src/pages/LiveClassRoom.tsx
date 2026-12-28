@@ -15,8 +15,10 @@ type PeerTile = {
   name: string;
   role: string;
   stream?: MediaStream;
+  streamVersion?: number;
   mic: boolean;
   cam: boolean;
+  sharing?: boolean;
   hand?: boolean;
 };
 
@@ -32,20 +34,34 @@ function fmtClockSec(sec: number) {
 function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: string }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
-    if (ref.current && tile.stream && ref.current.srcObject !== tile.stream) {
-      ref.current.srcObject = tile.stream;
-      ref.current.play().catch(() => {});
+    const el = ref.current;
+    if (!el || !tile.stream) return;
+    if (el.srcObject !== tile.stream) {
+      el.srcObject = tile.stream;
     }
-  }, [tile.stream]);
+    el.play().catch(() => {});
+  }, [tile.stream, tile.streamVersion, tile.cam, tile.sharing]);
+
+  const showVideo = !!tile.stream && (tile.cam || !!tile.sharing);
 
   return (
     <div className={`relative overflow-hidden rounded-2xl border border-white/10 bg-[#2c2d30] ${className}`}>
-      <video ref={ref} autoPlay playsInline className="h-full w-full object-cover" />
-      {(!tile.stream || !tile.cam) && (
+      <video
+        ref={ref}
+        autoPlay
+        playsInline
+        className={`h-full w-full ${tile.sharing ? "object-contain bg-black" : "object-cover"}`}
+      />
+      {!showVideo && (
         <div className="absolute inset-0 grid place-items-center bg-[#2c2d30] text-slate-200">
           <div className="grid h-16 w-16 place-items-center rounded-full bg-indigo-600/35 text-xl font-bold text-indigo-200 ring-2 ring-indigo-400/30">
             {tile.name.slice(0, 2).toUpperCase()}
           </div>
+        </div>
+      )}
+      {tile.sharing && (
+        <div className="absolute left-2.5 top-2.5 flex items-center gap-1 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow">
+          <MonitorUp size={11} /> Presenting
         </div>
       )}
       {tile.hand && (
@@ -59,6 +75,63 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
           <span className="rounded bg-indigo-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-100">Host</span>
         )}
         {!tile.mic && <MicOff size={12} className="shrink-0 text-red-400" />}
+      </div>
+    </div>
+  );
+}
+
+function SelfVideo({
+  stream,
+  camOn,
+  micOn,
+  handRaised,
+  name,
+  isHost,
+  isPip,
+}: {
+  stream: MediaStream | null;
+  camOn: boolean;
+  micOn: boolean;
+  handRaised: boolean;
+  name: string;
+  isHost: boolean;
+  isPip: boolean;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (stream && el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    if (stream) el.play().catch(() => {});
+  }, [stream, camOn, isPip]);
+
+  return (
+    <div
+      className={
+        isPip
+          ? "overflow-hidden rounded-2xl border-2 border-white/20 bg-[#2c2d30] shadow-2xl aspect-[3/4] w-28 sm:w-32 relative"
+          : "relative h-full min-h-[210px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#2c2d30] aspect-video"
+      }
+    >
+      <video ref={ref} autoPlay muted playsInline className="h-full w-full object-cover" />
+      {(!camOn || !stream) && (
+        <div className="absolute inset-0 grid place-items-center bg-[#2c2d30] text-slate-200">
+          <div className={`grid place-items-center rounded-full bg-indigo-600/35 font-bold text-indigo-200 ring-2 ring-indigo-400/30 ${isPip ? "h-10 w-10 text-sm" : "h-16 w-16 text-xl"}`}>
+            {(name || "ME").slice(0, 2).toUpperCase()}
+          </div>
+        </div>
+      )}
+      {handRaised && (
+        <div className="absolute right-2 top-2 flex items-center gap-1 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-slate-950">
+          <Hand size={11} /> {!isPip && "Hand"}
+        </div>
+      )}
+      <div className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-lg bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm max-w-[88%]">
+        <span className="truncate font-medium">{isPip ? "You" : `${name} (You)`}</span>
+        {!isPip && isHost && <span className="rounded bg-indigo-500/40 px-1.5 py-0.5 text-[10px] text-indigo-100">Host</span>}
+        {!micOn && <MicOff size={11} className="shrink-0 text-red-400" />}
       </div>
     </div>
   );
@@ -80,6 +153,7 @@ export default function LiveClassRoom() {
   const [sharing, setSharing] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(() => typeof window !== "undefined" ? window.innerWidth >= 768 : true);
   const [sideOpen, setSideOpen] = useState(() => typeof window !== "undefined" ? window.innerWidth >= 768 : false);
   const [sideTab, setSideTab] = useState<"chat" | "participants">("chat");
   const [unreadChat, setUnreadChat] = useState(0);
@@ -114,11 +188,18 @@ export default function LiveClassRoom() {
   const recCamVideoElRef = useRef<HTMLVideoElement | null>(null);
   const recScreenVideoElRef = useRef<HTMLVideoElement | null>(null);
   const recStartTsRef = useRef<number>(0);
+  const micOnRef = useRef(true);
   const camOnRef = useRef(true);
   const sharingRef = useRef(false);
 
+  useEffect(() => { micOnRef.current = micOn; }, [micOn]);
   useEffect(() => { camOnRef.current = camOn; }, [camOn]);
   useEffect(() => { sharingRef.current = sharing; }, [sharing]);
+  useEffect(() => {
+    const onResize = () => setIsDesktop(window.innerWidth >= 768);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     if (!me) return;
@@ -393,12 +474,16 @@ export default function LiveClassRoom() {
         });
       } catch {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-            video: false,
-          });
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
         } catch {
-          stream = null;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+              video: false,
+            });
+          } catch {
+            stream = null;
+          }
         }
       }
 
@@ -407,6 +492,8 @@ export default function LiveClassRoom() {
       const curMic = !!stream?.getAudioTracks().some(t => t.enabled);
       setCamOn(curCam);
       setMicOn(curMic);
+      micOnRef.current = curMic;
+      camOnRef.current = curCam;
 
       const socket = io({ withCredentials: true, transports: ["websocket", "polling"] });
       socketRef.current = socket;
@@ -427,8 +514,11 @@ export default function LiveClassRoom() {
           iceServers: [
             { urls: "stun:stun.l.google.com:19302" },
             { urls: "stun:stun1.l.google.com:19302" },
+            { urls: "stun:stun2.l.google.com:19302" },
+            { urls: "stun:stun3.l.google.com:19302" },
           ],
           bundlePolicy: "max-bundle",
+          iceCandidatePoolSize: 2,
         });
         pcsRef.current[peerSocketId] = pc;
         const activeVideo = sharingRef.current && screenStreamRef.current?.getVideoTracks()?.[0]
@@ -437,17 +527,30 @@ export default function LiveClassRoom() {
         if (activeVideo) {
           const trackStream = sharingRef.current && screenStreamRef.current ? screenStreamRef.current : localStreamRef.current!;
           pc.addTrack(activeVideo, trackStream);
+        } else {
+          pc.addTransceiver("video", { direction: "sendrecv" });
         }
-        localStreamRef.current?.getAudioTracks().forEach(t => {
-          if (localStreamRef.current) pc.addTrack(t, localStreamRef.current);
-        });
+        const audioTrack = localStreamRef.current?.getAudioTracks()?.[0];
+        if (audioTrack && localStreamRef.current) {
+          pc.addTrack(audioTrack, localStreamRef.current);
+        } else {
+          pc.addTransceiver("audio", { direction: "sendrecv" });
+        }
         pc.ontrack = ev => {
+          const remoteStream = ev.streams?.[0] ?? new MediaStream([ev.track]);
           upsertPeer(peerSocketId, {
             userId: meta?.userId,
             name: meta?.name,
             role: meta?.role,
-            stream: ev.streams[0],
+            stream: remoteStream,
+            streamVersion: Date.now(),
           });
+          ev.track.onunmute = () => {
+            upsertPeer(peerSocketId, {
+              stream: remoteStream,
+              streamVersion: Date.now(),
+            });
+          };
         };
         pc.onicecandidate = ev => {
           if (ev.candidate) socket.emit("class:ice", { to: peerSocketId, candidate: ev.candidate });
@@ -463,14 +566,14 @@ export default function LiveClassRoom() {
             return;
           }
           setJoined(true);
-          socket.emit("class:media-state", { classId, mic: curMic, cam: curCam });
+          socket.emit("class:media-state", { classId, mic: curMic, cam: curCam, sharing: sharingRef.current });
           if (staff) {
             send(`/online-classes/${classId}`, { status: "live" }, "PATCH").catch(() => {});
             startAutoRecording(cls);
           }
           for (const p of (res.peers ?? []) as any[]) {
             if (me?._id && String(p.userId) === String(me._id)) continue;
-            upsertPeer(p.socketId, { userId: p.userId, name: p.name, role: p.role, mic: p.mic ?? true, cam: p.cam ?? true, hand: !!p.hand });
+            upsertPeer(p.socketId, { userId: p.userId, name: p.name, role: p.role, mic: p.mic ?? true, cam: p.cam ?? true, sharing: !!p.sharing, hand: !!p.hand });
             const pc = ensurePc(p.socketId, p);
             if (!pc) continue;
             const offer = await pc.createOffer();
@@ -481,7 +584,8 @@ export default function LiveClassRoom() {
       });
 
       socket.on("class:peer-joined", (p: any) => {
-        upsertPeer(p.socketId, { userId: p.userId, name: p.name, role: p.role, mic: p.mic ?? true, cam: p.cam ?? true, hand: !!p.hand });
+        upsertPeer(p.socketId, { userId: p.userId, name: p.name, role: p.role, mic: p.mic ?? true, cam: p.cam ?? true, sharing: !!p.sharing, hand: !!p.hand });
+        socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: camOnRef.current, sharing: sharingRef.current });
       });
 
       socket.on("class:offer", async (msg: any) => {
@@ -519,7 +623,7 @@ export default function LiveClassRoom() {
       });
 
       socket.on("class:media-state", (d: any) => {
-        setPeers(prev => prev[d.socketId] ? ({ ...prev, [d.socketId]: { ...prev[d.socketId], mic: !!d.mic, cam: !!d.cam } }) : prev);
+        setPeers(prev => prev[d.socketId] ? ({ ...prev, [d.socketId]: { ...prev[d.socketId], mic: !!d.mic, cam: !!d.cam, sharing: !!d.sharing } }) : prev);
       });
 
       socket.on("class:hand", (d: any) => {
@@ -558,15 +662,17 @@ export default function LiveClassRoom() {
   const toggleMic = () => {
     const next = !micOn;
     localStreamRef.current?.getAudioTracks().forEach(t => { t.enabled = next; });
+    micOnRef.current = next;
     setMicOn(next);
-    socketRef.current?.emit("class:media-state", { classId, mic: next, cam: camOn });
+    socketRef.current?.emit("class:media-state", { classId, mic: next, cam: camOnRef.current, sharing: sharingRef.current });
   };
 
   const toggleCam = () => {
     const next = !camOn;
     localStreamRef.current?.getVideoTracks().forEach(t => { t.enabled = next; });
+    camOnRef.current = next;
     setCamOn(next);
-    socketRef.current?.emit("class:media-state", { classId, mic: micOn, cam: next });
+    socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: next, sharing: sharingRef.current });
   };
 
   const toggleHand = () => {
@@ -587,19 +693,35 @@ export default function LiveClassRoom() {
     } catch { /* ignore */ }
   };
 
+  const swapVideoTrackOnPeers = async (newTrack: MediaStreamTrack | null, ownerStream: MediaStream | null) => {
+    for (const [peerSid, pc] of Object.entries(pcsRef.current)) {
+      const videoTransceiver = pc.getTransceivers().find(
+        t => t.sender.track?.kind === "video" || t.receiver.track?.kind === "video"
+      );
+      const sender = videoTransceiver?.sender ?? pc.getSenders().find(s => s.track?.kind === "video");
+      if (sender) {
+        await sender.replaceTrack(newTrack).catch(() => {});
+      } else if (newTrack && ownerStream) {
+        pc.addTrack(newTrack, ownerStream);
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          socketRef.current?.emit("class:offer", { to: peerSid, sdp: offer, classId });
+        } catch { /* ignore */ }
+      }
+    }
+  };
+
   const toggleScreenShare = async () => {
     if (sharing) {
       screenStreamRef.current?.getTracks().forEach(t => t.stop());
       screenStreamRef.current = null;
       if (recScreenVideoElRef.current) recScreenVideoElRef.current.srcObject = null;
-      const camTrack = localStreamRef.current?.getVideoTracks()?.[0];
-      if (camTrack) {
-        Object.values(pcsRef.current).forEach(pc => {
-          const sender = pc.getSenders().find(s => s.track?.kind === "video");
-          if (sender) sender.replaceTrack(camTrack).catch(() => {});
-        });
-      }
+      const camTrack = localStreamRef.current?.getVideoTracks()?.[0] ?? null;
+      await swapVideoTrackOnPeers(camTrack, localStreamRef.current);
+      sharingRef.current = false;
       setSharing(false);
+      socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: camOnRef.current, sharing: false });
       return;
     }
     try {
@@ -610,22 +732,18 @@ export default function LiveClassRoom() {
         recScreenVideoElRef.current.play().catch(() => {});
       }
       const screenTrack = ds.getVideoTracks()[0];
-      Object.values(pcsRef.current).forEach(pc => {
-        const sender = pc.getSenders().find(s => s.track?.kind === "video");
-        if (sender) sender.replaceTrack(screenTrack).catch(() => {});
-      });
+      await swapVideoTrackOnPeers(screenTrack, ds);
       screenTrack.onended = () => {
+        sharingRef.current = false;
         setSharing(false);
         if (recScreenVideoElRef.current) recScreenVideoElRef.current.srcObject = null;
-        const camTrack = localStreamRef.current?.getVideoTracks()?.[0];
-        if (camTrack) {
-          Object.values(pcsRef.current).forEach(pc => {
-            const sender = pc.getSenders().find(s => s.track?.kind === "video");
-            if (sender) sender.replaceTrack(camTrack).catch(() => {});
-          });
-        }
+        const camTrack = localStreamRef.current?.getVideoTracks()?.[0] ?? null;
+        void swapVideoTrackOnPeers(camTrack, localStreamRef.current);
+        socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: camOnRef.current, sharing: false });
       };
+      sharingRef.current = true;
       setSharing(true);
+      socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: camOnRef.current, sharing: true });
     } catch { /* cancelled */ }
   };
 
@@ -718,35 +836,6 @@ export default function LiveClassRoom() {
 
   const peerList = Object.values(peers);
 
-  const localSelfCard = (isPip: boolean) => (
-    <div
-      className={
-        isPip
-          ? "overflow-hidden rounded-2xl border-2 border-white/20 bg-[#2c2d30] shadow-2xl aspect-[3/4] w-28 sm:w-32 relative"
-          : "relative h-full min-h-[210px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#2c2d30] aspect-video"
-      }
-    >
-      <video ref={localVideoRef} autoPlay muted playsInline className="h-full w-full object-cover" />
-      {!camOn && (
-        <div className="absolute inset-0 grid place-items-center bg-[#2c2d30] text-slate-200">
-          <div className={`grid place-items-center rounded-full bg-indigo-600/35 font-bold text-indigo-200 ring-2 ring-indigo-400/30 ${isPip ? "h-10 w-10 text-sm" : "h-16 w-16 text-xl"}`}>
-            {(me?.name || "ME").slice(0, 2).toUpperCase()}
-          </div>
-        </div>
-      )}
-      {handRaised && (
-        <div className="absolute right-2 top-2 flex items-center gap-1 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-slate-950">
-          <Hand size={11} /> {!isPip && "Hand"}
-        </div>
-      )}
-      <div className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-lg bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm max-w-[88%]">
-        <span className="truncate font-medium">{isPip ? "You" : `${me?.name} (You)`}</span>
-        {!isPip && staff && <span className="rounded bg-indigo-500/40 px-1.5 py-0.5 text-[10px] text-indigo-100">Host</span>}
-        {!micOn && <MicOff size={11} className="shrink-0 text-red-400" />}
-      </div>
-    </div>
-  );
-
   return (
     <div ref={rootRef} className="flex h-[100dvh] flex-col overflow-hidden bg-[#202124] text-white">
       {/* Compact Google Meet Style Top Bar */}
@@ -823,27 +912,28 @@ export default function LiveClassRoom() {
               </div>
             )}
 
-            {/* Mobile 1:1 Google Meet PiP View */}
+            {/* Single-mount Responsive Stage (prevents duplicate video refs & preserves mobile PiP) */}
             {peerList.length === 1 && !sharing ? (
-              <>
-                <div className="relative h-full w-full md:hidden">
-                  <PeerVideo tile={peerList[0]} className="h-full w-full min-h-[300px]" />
-                  <div className="absolute bottom-3 right-3 z-10">
-                    {localSelfCard(true)}
-                  </div>
-                </div>
-                <div className="hidden md:grid md:grid-cols-2 gap-4 items-center max-w-5xl mx-auto w-full">
-                  {localSelfCard(false)}
+              isDesktop ? (
+                <div className="grid grid-cols-2 gap-4 items-center max-w-5xl mx-auto w-full">
+                  <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
                   <PeerVideo tile={peerList[0]} className="aspect-video w-full" />
                 </div>
-              </>
+              ) : (
+                <div className="relative h-full w-full">
+                  <PeerVideo tile={peerList[0]} className="h-full w-full min-h-[300px]" />
+                  <div className="absolute bottom-3 right-3 z-10">
+                    <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip />
+                  </div>
+                </div>
+              )
             ) : peerList.length === 0 && !sharing ? (
               <div className="mx-auto w-full max-w-3xl h-full max-h-[540px] flex items-center justify-center">
-                {localSelfCard(false)}
+                <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4 w-full items-center">
-                {localSelfCard(false)}
+                <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
                 {peerList.map(p => <PeerVideo key={p.socketId} tile={p} className="aspect-video w-full" />)}
               </div>
             )}

@@ -442,39 +442,27 @@ export default function LiveClassRoom() {
       recDrawIntervalRef.current = window.setInterval(drawFrame, 100);
 
       const outStream = canvas.captureStream(10);
-      try {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) {
-          const audioCtx = new AudioCtx();
-          if (audioCtx.state === "suspended") void audioCtx.resume().catch(() => {});
-          recAudioCtxRef.current = audioCtx;
-          const dest = audioCtx.createMediaStreamDestination();
-          if (localStreamRef.current && localStreamRef.current.getAudioTracks().length > 0) {
-            const micSrc = audioCtx.createMediaStreamSource(new MediaStream(localStreamRef.current.getAudioTracks()));
-            micSrc.connect(dest);
-          } else {
-            // Keep silent audio channel so WebM container has deterministic audio track
-            const osc = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
-            gain.gain.value = 0;
-            osc.connect(gain);
-            gain.connect(dest);
-            osc.start();
-          }
-          dest.stream.getAudioTracks().forEach(t => outStream.addTrack(t));
-        }
-      } catch { /* proceed video-only if audio context blocked */ }
+      const rawMicTrack = localStreamRef.current?.getAudioTracks()?.find(t => t.readyState === "live");
+      if (rawMicTrack) {
+        try {
+          outStream.addTrack(rawMicTrack.clone());
+        } catch { /* proceed video-only if clone blocked */ }
+      }
 
-      const mime = ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp9,opus", "video/webm"]
-        .find(m => MediaRecorder.isTypeSupported(m)) || "";
+      const pickMime = (withAudio: boolean) =>
+        (withAudio
+          ? ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp9,opus", "video/webm"]
+          : ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm"]
+        ).find(m => MediaRecorder.isTypeSupported(m)) || "";
 
+      const mime = pickMime(outStream.getAudioTracks().length > 0);
       recChunksRef.current = [];
       let mr: MediaRecorder;
       try {
         mr = new MediaRecorder(outStream, {
           ...(mime ? { mimeType: mime } : {}),
           videoBitsPerSecond: 600_000,
-          audioBitsPerSecond: 64_000,
+          ...(outStream.getAudioTracks().length > 0 ? { audioBitsPerSecond: 64_000 } : {}),
         });
       } catch {
         mr = mime ? new MediaRecorder(outStream, { mimeType: mime }) : new MediaRecorder(outStream);
@@ -486,6 +474,28 @@ export default function LiveClassRoom() {
       recorderRef.current = mr;
       recStartTsRef.current = Date.now();
       setRecordingActive(true);
+
+      // Safety fallback: if muxing audio caused 0 chunks after 3.5s, switch to guaranteed video-only WebM
+      if (outStream.getAudioTracks().length > 0) {
+        window.setTimeout(() => {
+          if (recorderRef.current === mr && recChunksRef.current.length === 0 && mr.state === "recording") {
+            try { mr.stop(); } catch { /* ignore */ }
+            const videoOnly = canvas.captureStream(10);
+            const vMime = pickMime(false);
+            try {
+              const mr2 = new MediaRecorder(videoOnly, {
+                ...(vMime ? { mimeType: vMime } : {}),
+                videoBitsPerSecond: 600_000,
+              });
+              mr2.ondataavailable = ev => {
+                if (ev.data && ev.data.size > 0) recChunksRef.current.push(ev.data);
+              };
+              mr2.start(1000);
+              recorderRef.current = mr2;
+            } catch { /* ignore */ }
+          }
+        }, 3500);
+      }
     } catch {
       toast.warning("Auto-recording unavailable", "Browser denied MediaRecorder capture.");
     }

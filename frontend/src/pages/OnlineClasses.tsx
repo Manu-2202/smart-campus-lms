@@ -799,12 +799,12 @@ export default function OnlineClasses() {
               </div>
             </div>
 
-            {!(staffRecordings.data ?? []).length ? (
+            {!(staffRecordings.data ?? []).length && !rows.some(r => r.status !== "cancelled") ? (
               <EmptyState
                 text="No class recordings yet. Launch a class inside the LMS — recording starts automatically and appears here when you end the class."
                 icon={Film}
               />
-            ) : (
+            ) : !(staffRecordings.data ?? []).length ? null : (
               <div className="grid gap-4 lg:grid-cols-2">
                 {(staffRecordings.data ?? []).map((c: any) => {
                   const recs: any[] = [...(c.recordings ?? [])].sort(

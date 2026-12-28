@@ -42,6 +42,7 @@ export default function Dashboard() {
   const events = useQuery({ queryKey: ["dash-events", collegeId || "all"], queryFn: () => get("/proctoring/events", { ...(cf ?? {}), pageSize: 50 }), enabled: staff });
   const recentUsers = useQuery({ queryKey: ["dash-users", collegeId || "all"], queryFn: () => get("/admin/users", { role: "student", ...(cf ?? {}), pageSize: 6 }), enabled: staff });
   const myExams = useQuery({ queryKey: ["my-exams"], queryFn: () => get("/examinations/available"), enabled: me?.role === "student" });
+  const myOnlineClasses = useQuery({ queryKey: ["my-online-classes"], queryFn: () => get("/online-classes"), enabled: me?.role === "student", refetchInterval: 15_000 });
 
   const analytics = useMemo(() => {
     const sessList: any[] = sessions.data ?? [];
@@ -454,6 +455,7 @@ export default function Dashboard() {
   // ---- Candidate / Student Dashboard ----
   const presentExams = myExams.data ?? [];
   const ivList: any[] = interviews.data ?? [];
+  const myClasses: any[] = myOnlineClasses.data ?? [];
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -467,7 +469,7 @@ export default function Dashboard() {
         <div className="p-5"><div className="text-xs font-medium text-zinc-500">Tutor</div><div className="mt-2 text-2xl font-semibold">{data.profile?.collegeId?.code ?? "-"}</div></div>
         <div className="p-5"><div className="text-xs font-medium text-zinc-500">Assigned Tests</div><div className="mt-2 text-2xl font-semibold tabular-nums">{presentExams.length}</div></div>
         <div className="p-5"><div className="text-xs font-medium text-zinc-500">Tests Attended</div><div className="mt-2 text-2xl font-semibold tabular-nums">{data.testsAttended ?? 0}</div></div>
-        <div className="p-5"><div className="text-xs font-medium text-zinc-500">Virtual Interviews</div><div className="mt-2 text-2xl font-semibold tabular-nums">{ivList.length}</div></div>
+        <div className="p-5"><div className="text-xs font-medium text-zinc-500">Online Classes</div><div className="mt-2 text-2xl font-semibold tabular-nums">{myClasses.length}</div></div>
       </div>
 
       <div className="grid gap-5 lg:grid-cols-2">
@@ -518,6 +520,38 @@ export default function Dashboard() {
                     <button className="btn text-xs" disabled={blocked} onClick={() => window.open(`/interview/${iv._id}`, "_blank", "noopener")}>
                       <ExternalLink size={12} /> {blocked ? iv.status : "Join Room"}
                     </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="card space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Online Classes</h2>
+            <Link to="/online-classes?tab=all" className="text-xs font-medium text-indigo-600 hover:underline">Enrolled Classes</Link>
+          </div>
+          {!myClasses.length ? <EmptyState text="No online classes scheduled right now" /> : (
+            <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              {myClasses.slice(0, 5).map((oc: any) => {
+                const closed = oc.status === "completed" || oc.status === "cancelled";
+                return (
+                  <div key={oc._id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 font-semibold text-sm text-zinc-900 dark:text-white">
+                        <span>{oc.title}</span>
+                        <StatusBadge label={oc.status} tone={oc.status === "live" ? "success" : oc.status === "completed" ? "neutral" : "info"} />
+                      </div>
+                      <div className="text-zinc-500">{oc.instructorName || oc.instructor?.name || "Instructor"} · {fmt(oc.scheduledAt)}</div>
+                    </div>
+                    {!closed ? (
+                      <Link to={`/class/${oc._id}`} className="btn text-xs">
+                        <Video size={12} /> Join Class
+                      </Link>
+                    ) : (
+                      <Link to="/online-classes?tab=recordings" className="btn-ghost text-xs">View</Link>
+                    )}
                   </div>
                 );
               })}

@@ -217,11 +217,20 @@ r.get("/dashboard", requireRole(...staff), ah(async (req, res) => {
 
 r.get("/", ah(async (req, res) => {
   const u = req.user!;
-  const q: any = { ...tenantQuery(req, { collegeId: req.query.collegeId, scopeDeptFor: [] }), deletedAt: { $exists: false } };
+  const q: any = { deletedAt: { $exists: false } };
   if (req.query.status) q.status = String(req.query.status);
   if (u.role === "student") {
+    const stuOid = oid(String(u.id));
     q.status = { $ne: "cancelled" };
-    q.$or = [{ assignedUsers: u.id }, { assignedUsers: { $size: 0 } }];
+    const openTutorCond = u.collegeId
+      ? [{
+          collegeId: oid(String(u.collegeId)),
+          $or: [{ assignedUsers: { $size: 0 } }, { assignedUsers: { $exists: false } }],
+        }]
+      : [];
+    q.$or = [{ assignedUsers: stuOid }, ...openTutorCond];
+  } else {
+    Object.assign(q, tenantQuery(req, { collegeId: req.query.collegeId, scopeDeptFor: [] }));
   }
   const items = await OnlineClass.find(q)
     .sort({ scheduledAt: -1 })
@@ -324,7 +333,8 @@ r.get("/:id", ah(async (req, res) => {
     .populate("assignedUsers", "name email rollNo");
   if (!oc) throw new ApiError(404, "NOT_FOUND", "Online class not found");
   const u = req.user!;
-  if (u.role !== "super_admin" && String((oc.collegeId as any)?._id ?? oc.collegeId) !== String(u.collegeId)) {
+  const isAssignedStudent = u.role === "student" && (oc.assignedUsers ?? []).some((x: any) => String(x._id ?? x) === u.id);
+  if (u.role !== "super_admin" && !isAssignedStudent && String((oc.collegeId as any)?._id ?? oc.collegeId) !== String(u.collegeId)) {
     throw new ApiError(403, "TENANT_FORBIDDEN", "Cross-tutor access denied");
   }
   if (u.role === "student" && oc.assignedUsers?.length && !oc.assignedUsers.some((x: any) => String(x._id ?? x) === u.id)) {
@@ -373,6 +383,10 @@ r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) =
       const k = String(u.collegeId ?? scopedCollegeId ?? "");
       if (!k) continue;
       byCol.set(k, [...(byCol.get(k) ?? []), u]);
+    }
+    if (!byCol.size && sa) {
+      const fallbackCol = await College.findOne({ active: true, deletedAt: { $exists: false } }).sort({ createdAt: 1 }).select("_id");
+      if (fallbackCol) byCol.set(String(fallbackCol._id), found);
     }
     groups = [...byCol.entries()].map(([cid, users]) => ({
       cid,
@@ -592,8 +606,17 @@ r.post("/:id/enroll", requireRole(...staff), validate(z.object({
 
   const { studentIds, mode } = req.body;
   const unique = [...new Set(studentIds as string[])];
+  const studentFilter: any = {
+    _id: { $in: unique },
+    role: "student",
+    active: true,
+    deletedAt: { $exists: false },
+  };
+  if (req.user!.role !== "super_admin") {
+    studentFilter.collegeId = existing!.collegeId;
+  }
   const validStudents = unique.length
-    ? await User.find({ _id: { $in: unique }, collegeId: existing!.collegeId, role: "student", active: true, deletedAt: { $exists: false } }).select("_id name email")
+    ? await User.find(studentFilter).select("_id name email")
     : [];
   if (mode !== "remove" && validStudents.length !== unique.length) {
     throw new ApiError(403, "BAD_USERS", "One or more students are outside this tutor scope");

@@ -82,6 +82,7 @@ export default function OnlineClasses() {
   const classes = useQuery({
     queryKey: ["online-classes", staff ? activeCol || "all" : "mine"],
     queryFn: () => get("/online-classes", staff && activeCol ? { collegeId: activeCol } : {}),
+    refetchInterval: 15_000,
   });
 
   const dashboard = useQuery({
@@ -100,12 +101,14 @@ export default function OnlineClasses() {
     queryKey: ["online-classes-recordings", activeCol || "all"],
     queryFn: () => get("/online-classes/recordings/list", activeCol ? { collegeId: activeCol } : {}),
     enabled: staff,
+    refetchInterval: 15_000,
   });
 
   const publishedRecordings = useQuery({
     queryKey: ["online-classes-published-recordings", activeCol || "all"],
     queryFn: () => get("/online-classes/recordings/published", staff && activeCol ? { collegeId: activeCol } : {}),
     enabled: !!me,
+    refetchInterval: 15_000,
   });
 
   const studentsQuery = useQuery({
@@ -1784,7 +1787,7 @@ export default function OnlineClasses() {
             <StudentAssigner
               selected={enrollSelection}
               onChange={setEnrollSelection}
-              collegeId={enrollClass.collegeId?._id ?? enrollClass.collegeId ?? (activeCol || undefined)}
+              collegeId={sa ? undefined : (enrollClass.collegeId?._id ?? enrollClass.collegeId ?? (activeCol || undefined))}
               maxHeight="max-h-56"
             />
             <div className="flex justify-between gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">

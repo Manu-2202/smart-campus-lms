@@ -462,10 +462,22 @@ test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel,
   assert.equal((await admB.req("PATCH", `/api/online-classes/${ocId}`, { title: "Hijacked" })).status, 403);
   assert.equal((await admB.req("PATCH", `/api/online-classes/${ocId}/cancel`, {})).status, 403);
 
-  // Enrolled Student A can view the class
+  // Enrolled Student A can view the class in their list and directly
+  const stuListA = await stu1.req("GET", "/api/online-classes");
+  assert.equal(stuListA.status, 200);
+  assert.ok(stuListA.json.data.some((x: any) => String(x._id) === ocId));
   const stuView = await stu1.req("GET", `/api/online-classes/${ocId}`);
   assert.equal(stuView.status, 200);
   assert.equal(stuView.json.data.title, "Algorithms Workshop");
+
+  // Super Admin can enroll cross-tutor student (stuB) and stuB immediately sees & accesses it
+  const sa = new Client(); await sa.login("super@lms.test", "TestPass1234!");
+  assert.equal((await sa.req("POST", `/api/online-classes/${ocId}/enroll`, { studentIds: [String(stuA._id), String(stuB._id)], mode: "replace" })).status, 200);
+  const stuListB = await stuB1.req("GET", "/api/online-classes");
+  assert.ok(stuListB.json.data.some((x: any) => String(x._id) === ocId));
+  assert.equal((await stuB1.req("GET", `/api/online-classes/${ocId}`)).status, 200);
+  // Restore to stuA only before recording publish tests
+  await admA.req("POST", `/api/online-classes/${ocId}/enroll`, { studentIds: [String(stuA._id)], mode: "replace" });
 
   // Dashboard metrics reflect real MongoDB data
   const dashRes = await admA.req("GET", "/api/online-classes/dashboard");
@@ -489,7 +501,6 @@ test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel,
   assert.equal(enrRes.status, 403); // Cross-college student rejected
 
   // Recording upload, Publish Class default-college & Super Admin multi-college publish
-  const sa = new Client(); await sa.login("super@lms.test", "TestPass1234!");
   const recUp = await admA.req(
     "POST",
     `/api/online-classes/${ocId}/recording?durationSec=42&filename=lecture.webm`,

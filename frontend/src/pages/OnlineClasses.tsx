@@ -153,6 +153,8 @@ export default function OnlineClasses() {
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [targetMap, setTargetMap] = useState<Record<string, string[]>>({});
   const [pubBusyId, setPubBusyId] = useState<string | null>(null);
+  const [publishModalClass, setPublishModalClass] = useState<any>(null);
+  const [publishUsersSelection, setPublishUsersSelection] = useState<string[]>([]);
   const [watchRec, setWatchRec] = useState<{ title: string; subtitle?: string; url: string } | null>(null);
 
   useEffect(() => {
@@ -217,12 +219,31 @@ export default function OnlineClasses() {
     setTargetMap(prev => ({ ...prev, [classObj._id]: [...new Set([homeId, ...next])] }));
   };
 
-  const publishRecording = async (c: any, published: boolean) => {
+  const openPublishModal = (c: any) => {
+    const existingUsers = (c.publishedUserIds ?? []).map((x: any) => String(x?._id ?? x)).filter(Boolean);
+    setPublishUsersSelection(existingUsers);
+    setPublishModalClass(c);
+  };
+
+  const publishRecording = async (c: any, published: boolean, targetUserIdsOverride?: string[]) => {
     setPubBusyId(c._id);
     try {
       const targetCollegeIds = sa ? getSelectedCollegesForClass(c) : [String(c.collegeId?._id ?? c.collegeId)];
-      await send(`/online-classes/${c._id}/publish-recording`, { published, targetCollegeIds }, "PATCH");
-      toast.success(published ? "Class recording published" : "Class recording unpublished", published ? "Visible in user Recorded Classes tab for selected tutor(s)." : "Hidden from user Recorded Classes.");
+      await send(`/online-classes/${c._id}/publish-recording`, {
+        published,
+        targetCollegeIds,
+        ...(targetUserIdsOverride !== undefined ? { targetUserIds: targetUserIdsOverride } : {}),
+      }, "PATCH");
+      const targetCount = targetUserIdsOverride?.length ?? 0;
+      toast.success(
+        published ? "Class recording published" : "Class recording unpublished",
+        published
+          ? targetCount > 0
+            ? `Published to ${targetCount} selected student(s).`
+            : "Visible in user Recorded Classes tab for selected tutor(s)."
+          : "Hidden from user Recorded Classes."
+      );
+      setPublishModalClass(null);
       qc.invalidateQueries({ queryKey: ["online-classes-recordings"] });
       qc.invalidateQueries({ queryKey: ["online-classes-published-recordings"] });
       qc.invalidateQueries({ queryKey: ["online-classes"] });
@@ -764,12 +785,15 @@ export default function OnlineClasses() {
             ) : (
               <div className="grid gap-4 lg:grid-cols-2">
                 {(staffRecordings.data ?? []).map((c: any) => {
-                  const recs: any[] = c.recordings ?? [];
-                  const latest = recs[recs.length - 1];
+                  const recs: any[] = [...(c.recordings ?? [])].sort(
+                    (a, b) => new Date(b?.recordedAt || 0).getTime() - new Date(a?.recordedAt || 0).getTime()
+                  );
+                  const latest = recs[0];
                   const homeColId = String(c.collegeId?._id ?? c.collegeId ?? "");
                   const homeColName = c.collegeId?.name ?? "Created College";
                   const selectedCols = getSelectedCollegesForClass(c);
                   const remainingCols = (colleges.data ?? []).filter((col: any) => String(col._id) !== homeColId);
+                  const selectedStuCount = (c.publishedUserIds ?? []).length;
                   const busyPub = pubBusyId === c._id;
 
                   return (
@@ -779,19 +803,24 @@ export default function OnlineClasses() {
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="truncate font-semibold text-base text-zinc-900 dark:text-white">{c.title}</h3>
                             <StatusBadge label={c.recordingPublished ? "Published" : "Unpublished"} tone={c.recordingPublished ? "success" : "warning"} />
+                            {selectedStuCount > 0 && (
+                              <StatusBadge label={`${selectedStuCount} Selected Student(s)`} tone="indigo" />
+                            )}
                           </div>
                           <div className="mt-0.5 text-xs text-zinc-500">
                             {c.subject ? `${c.subject} · ` : ""}{c.instructorName || c.instructor?.name || "Instructor"} · Home: <b>{homeColName}</b>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => deleteRecording(c, latest._id)}
-                          className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-                          title="Delete recording"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {latest?._id && (
+                          <button
+                            type="button"
+                            onClick={() => deleteRecording(c, latest._id)}
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                            title="Delete latest recording"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
 
                       {latest?.url && (
@@ -801,9 +830,44 @@ export default function OnlineClasses() {
                       )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
-                        <span>Recorded: {fmtDate(latest?.recordedAt || c.scheduledAt)} · {fmtDurSec(latest?.durationSec)}</span>
+                        <span>Latest: {fmtDate(latest?.recordedAt || c.scheduledAt)} · {fmtTime(latest?.recordedAt || c.scheduledAt)} · {fmtDurSec(latest?.durationSec)}</span>
                         <span>{recs.length} clip(s) · {((latest?.sizeBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB</span>
                       </div>
+
+                      {recs.length > 1 && (
+                        <div className="space-y-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/40">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">All Recordings (Newest First)</div>
+                          <div className="max-h-32 space-y-1 overflow-y-auto">
+                            {recs.map((rec: any, idx: number) => (
+                              <div key={rec._id || idx} className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-zinc-900">
+                                <div className="min-w-0 truncate text-zinc-700 dark:text-zinc-200">
+                                  <span className="font-medium">{idx === 0 ? "Latest Clip" : `Clip #${recs.length - idx}`}</span>
+                                  {" · "}{fmtDate(rec.recordedAt)} {fmtTime(rec.recordedAt)} · {fmtDurSec(rec.durationSec)}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {rec.url && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setWatchRec({ title: `${c.title} (${idx === 0 ? "Latest" : `Clip #${recs.length - idx}`})`, subtitle: fmtDate(rec.recordedAt), url: rec.url })}
+                                      className="rounded px-2 py-0.5 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
+                                    >
+                                      Play
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => deleteRecording(c, rec._id)}
+                                    className="rounded p-1 text-zinc-400 hover:text-red-600"
+                                    title="Delete clip"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       {/* Target Colleges Selection */}
                       <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/40">
@@ -855,11 +919,11 @@ export default function OnlineClasses() {
                         <button
                           type="button"
                           disabled={busyPub}
-                          onClick={() => publishRecording(c, true)}
+                          onClick={() => openPublishModal(c)}
                           className="btn text-xs"
                         >
                           <CheckCircle2 size={14} />
-                          {busyPub ? "Saving…" : c.recordingPublished ? "Update Published Targets" : "Publish Class Recording"}
+                          {busyPub ? "Saving…" : c.recordingPublished ? "Update Publish & Students" : "Publish Class Recording"}
                         </button>
                       </div>
                     </div>
@@ -1246,8 +1310,10 @@ export default function OnlineClasses() {
           ) : (
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               {(publishedRecordings.data ?? []).map((c: any) => {
-                const recs: any[] = c.recordings ?? [];
-                const latest = recs[recs.length - 1];
+                const recs: any[] = [...(c.recordings ?? [])].sort(
+                  (a, b) => new Date(b?.recordedAt || 0).getTime() - new Date(a?.recordedAt || 0).getTime()
+                );
+                const latest = recs[0];
                 return (
                   <div key={c._id} className="card flex flex-col justify-between space-y-3">
                     <div className="space-y-2.5">
@@ -1267,8 +1333,31 @@ export default function OnlineClasses() {
                       )}
                       <div className="text-xs text-zinc-500 space-y-0.5">
                         <div><b>Instructor:</b> {c.instructorName || c.instructor?.name || "Faculty"}</div>
-                        <div><b>Duration:</b> {fmtDurSec(latest?.durationSec)} · <b>Published:</b> {fmtDate(c.publishedAt || latest?.recordedAt)}</div>
+                        <div><b>Duration:</b> {fmtDurSec(latest?.durationSec)} · <b>Recorded:</b> {fmtDate(latest?.recordedAt || c.publishedAt)}</div>
                       </div>
+                      {recs.length > 1 && (
+                        <div className="space-y-1 rounded-lg border border-zinc-200/70 bg-zinc-50 p-2 text-xs dark:border-zinc-800 dark:bg-zinc-900/50">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">More Clips (Newest First)</div>
+                          {recs.slice(1).map((rec: any, idx: number) => (
+                            <div key={rec._id || idx} className="flex items-center justify-between gap-2">
+                              <span className="truncate text-zinc-600 dark:text-zinc-300">Clip #{recs.length - 1 - idx} · {fmtDurSec(rec.durationSec)}</span>
+                              {rec.url && (
+                                <button
+                                  type="button"
+                                  className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                                  onClick={() => setWatchRec({
+                                    title: `${c.title} — Clip #${recs.length - 1 - idx}`,
+                                    subtitle: `${c.subject ? `${c.subject} · ` : ""}${c.instructorName || "Instructor"}`,
+                                    url: rec.url,
+                                  })}
+                                >
+                                  Watch
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     {latest?.url && (
                       <button
@@ -1692,6 +1781,113 @@ export default function OnlineClasses() {
           </div>
         </Modal>
       )}
+      {/* Publish Class Recording Modal (with Universal Student Search) */}
+      {publishModalClass && (
+        <Modal
+          onClose={() => { if (!pubBusyId) setPublishModalClass(null); }}
+          title={`Publish Recording — ${publishModalClass.title}`}
+          subtitle="Select target colleges/tutors and optionally search & pick specific students."
+          size="md"
+        >
+          <div className="space-y-4">
+            <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/40">
+              <div className="flex items-center gap-1.5 font-semibold text-zinc-700 dark:text-zinc-200">
+                <Globe2 size={13} className="text-indigo-500" />
+                <span>Tutor / College Scope</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(() => {
+                  const homeColId = String(publishModalClass.collegeId?._id ?? publishModalClass.collegeId ?? "");
+                  const homeColName = publishModalClass.collegeId?.name ?? "Created College";
+                  const selectedCols = getSelectedCollegesForClass(publishModalClass);
+                  const remainingCols = (colleges.data ?? []).filter((col: any) => String(col._id) !== homeColId);
+                  return (
+                    <>
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-2.5 py-1 text-xs font-medium text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+                        <input type="checkbox" checked readOnly className="h-3.5 w-3.5 accent-indigo-600" />
+                        <span>{homeColName}</span>
+                        <span className="text-[10px] opacity-75">(Default)</span>
+                      </label>
+                      {sa && remainingCols.map((col: any) => {
+                        const checked = selectedCols.includes(String(col._id));
+                        return (
+                          <label
+                            key={col._id}
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                              checked
+                                ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"
+                                : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              className="h-3.5 w-3.5 accent-indigo-600"
+                              checked={checked}
+                              onChange={() => toggleExtraCollege(publishModalClass, String(col._id))}
+                            />
+                            <span>{col.name}</span>
+                          </label>
+                        );
+                      })}
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                  Universal Student Search ({publishUsersSelection.length > 0 ? `${publishUsersSelection.length} selected` : "All eligible students"})
+                </label>
+                {publishUsersSelection.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPublishUsersSelection([])}
+                    className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    Reset to all students
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-zinc-500">
+                Search by student name, email, roll no, tutor, or department. Leave unselected to publish to everyone in the selected college(s).
+              </p>
+              <StudentAssigner
+                selected={publishUsersSelection}
+                onChange={setPublishUsersSelection}
+                collegeId={sa ? undefined : (publishModalClass.collegeId?._id ?? publishModalClass.collegeId ?? undefined)}
+                maxHeight="max-h-56"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
+              <button
+                type="button"
+                className="btn-ghost text-xs"
+                disabled={pubBusyId === publishModalClass._id}
+                onClick={() => setPublishModalClass(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn text-xs"
+                disabled={pubBusyId === publishModalClass._id}
+                onClick={() => publishRecording(publishModalClass, true, publishUsersSelection)}
+              >
+                <CheckCircle2 size={14} />
+                {pubBusyId === publishModalClass._id
+                  ? "Publishing…"
+                  : publishUsersSelection.length > 0
+                    ? `Publish to ${publishUsersSelection.length} Student(s)`
+                    : "Publish to College(s)"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {/* Watch Recording Fullscreen Modal */}
       {watchRec && (
         <Modal onClose={() => setWatchRec(null)} title={watchRec.title} subtitle={watchRec.subtitle} size="xl">

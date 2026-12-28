@@ -101,6 +101,7 @@ export default function LiveClassRoom() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const pcsRef = useRef<Record<string, RTCPeerConnection>>({});
+  const iceQueueRef = useRef<Record<string, RTCIceCandidateInit[]>>({});
   const joiningRef = useRef(false);
 
   // Auto-recording compositor refs (staff/instructor lecture capture)
@@ -227,8 +228,8 @@ export default function LiveClassRoom() {
     if (recorderRef.current || typeof MediaRecorder === "undefined") return;
     try {
       const canvas = document.createElement("canvas");
-      canvas.width = 1280;
-      canvas.height = 720;
+      canvas.width = 854;
+      canvas.height = 480;
       recCanvasRef.current = canvas;
       const ctx = canvas.getContext("2d");
 
@@ -257,42 +258,42 @@ export default function LiveClassRoom() {
         if (sharingRef.current && sEl && sEl.readyState >= 2 && sEl.videoWidth > 0) {
           ctx.drawImage(sEl, 0, 0, canvas.width, canvas.height);
           if (camOnRef.current && cEl && cEl.readyState >= 2 && cEl.videoWidth > 0) {
-            ctx.drawImage(cEl, canvas.width - 260, canvas.height - 166, 240, 146);
+            ctx.drawImage(cEl, canvas.width - 196, canvas.height - 122, 180, 108);
             ctx.strokeStyle = "#4F46E5";
-            ctx.lineWidth = 3;
-            ctx.strokeRect(canvas.width - 260, canvas.height - 166, 240, 146);
+            ctx.lineWidth = 2.5;
+            ctx.strokeRect(canvas.width - 196, canvas.height - 122, 180, 108);
           }
         } else if (camOnRef.current && cEl && cEl.readyState >= 2 && cEl.videoWidth > 0) {
           ctx.drawImage(cEl, 0, 0, canvas.width, canvas.height);
         } else {
           ctx.fillStyle = "#1E293B";
           ctx.beginPath();
-          ctx.arc(canvas.width / 2, canvas.height / 2 - 30, 64, 0, Math.PI * 2);
+          ctx.arc(canvas.width / 2, canvas.height / 2 - 22, 46, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = "#FFFFFF";
-          ctx.font = "bold 42px Inter, sans-serif";
+          ctx.font = "bold 30px Inter, sans-serif";
           ctx.textAlign = "center";
-          ctx.fillText((me?.name || "IN").slice(0, 2).toUpperCase(), canvas.width / 2, canvas.height / 2 - 15);
-          ctx.font = "600 26px Inter, sans-serif";
-          ctx.fillText(classMeta?.title || "Online Class", canvas.width / 2, canvas.height / 2 + 76);
+          ctx.fillText((me?.name || "IN").slice(0, 2).toUpperCase(), canvas.width / 2, canvas.height / 2 - 11);
+          ctx.font = "600 20px Inter, sans-serif";
+          ctx.fillText(classMeta?.title || "Online Class", canvas.width / 2, canvas.height / 2 + 54);
           ctx.fillStyle = "#94A3B8";
-          ctx.font = "400 18px Inter, sans-serif";
-          ctx.fillText(classMeta?.instructorName || me?.name || "", canvas.width / 2, canvas.height / 2 + 110);
+          ctx.font = "400 14px Inter, sans-serif";
+          ctx.fillText(classMeta?.instructorName || me?.name || "", canvas.width / 2, canvas.height / 2 + 80);
         }
 
         // Recording watermark timestamp
         ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
-        ctx.fillRect(20, 18, 220, 32);
+        ctx.fillRect(16, 14, 190, 26);
         ctx.fillStyle = "#F8FAFC";
         ctx.textAlign = "left";
-        ctx.font = "600 14px Inter, sans-serif";
-        ctx.fillText(`REC · ${new Date().toLocaleTimeString()}`, 32, 39);
+        ctx.font = "600 12px Inter, sans-serif";
+        ctx.fillText(`REC · ${new Date().toLocaleTimeString()}`, 24, 31);
       };
 
       drawFrame();
-      recDrawIntervalRef.current = window.setInterval(drawFrame, 66);
+      recDrawIntervalRef.current = window.setInterval(drawFrame, 100);
 
-      const outStream = canvas.captureStream(15);
+      const outStream = canvas.captureStream(10);
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
@@ -320,7 +321,16 @@ export default function LiveClassRoom() {
         .find(m => MediaRecorder.isTypeSupported(m)) || "";
 
       recChunksRef.current = [];
-      const mr = mime ? new MediaRecorder(outStream, { mimeType: mime }) : new MediaRecorder(outStream);
+      let mr: MediaRecorder;
+      try {
+        mr = new MediaRecorder(outStream, {
+          ...(mime ? { mimeType: mime } : {}),
+          videoBitsPerSecond: 600_000,
+          audioBitsPerSecond: 64_000,
+        });
+      } catch {
+        mr = mime ? new MediaRecorder(outStream, { mimeType: mime }) : new MediaRecorder(outStream);
+      }
       mr.ondataavailable = ev => {
         if (ev.data && ev.data.size > 0) recChunksRef.current.push(ev.data);
       };
@@ -366,6 +376,7 @@ export default function LiveClassRoom() {
       // Tear down any previous stale socket/peer connections before opening a fresh room session
       Object.values(pcsRef.current).forEach(pc => { try { pc.close(); } catch { /* ignore */ } });
       pcsRef.current = {};
+      iceQueueRef.current = {};
       try { socketRef.current?.disconnect(); } catch { /* ignore */ }
       socketRef.current = null;
       setPeers({});
@@ -373,12 +384,15 @@ export default function LiveClassRoom() {
       let stream: MediaStream | null = null;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
-          audio: true,
+          video: { width: { ideal: 854, max: 960 }, height: { ideal: 480, max: 540 }, frameRate: { ideal: 24, max: 30 }, facingMode: "user" },
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
       } catch {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false,
+          });
         } catch {
           stream = null;
         }
@@ -390,13 +404,28 @@ export default function LiveClassRoom() {
       setCamOn(curCam);
       setMicOn(curMic);
 
-      const socket = io({ withCredentials: true });
+      const socket = io({ withCredentials: true, transports: ["websocket", "polling"] });
       socketRef.current = socket;
+
+      const flushIce = async (peerSocketId: string, pc: RTCPeerConnection) => {
+        const queued = iceQueueRef.current[peerSocketId];
+        if (!queued?.length) return;
+        delete iceQueueRef.current[peerSocketId];
+        for (const cand of queued) {
+          try { await pc.addIceCandidate(new RTCIceCandidate(cand)); } catch { /* ignore */ }
+        }
+      };
 
       const ensurePc = (peerSocketId: string, meta?: { userId?: string; name?: string; role?: string }) => {
         if (meta?.userId && me?._id && String(meta.userId) === String(me._id)) return null;
         if (pcsRef.current[peerSocketId]) return pcsRef.current[peerSocketId];
-        const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+        const pc = new RTCPeerConnection({
+          iceServers: [
+            { urls: "stun:stun.l.google.com:19302" },
+            { urls: "stun:stun1.l.google.com:19302" },
+          ],
+          bundlePolicy: "max-bundle",
+        });
         pcsRef.current[peerSocketId] = pc;
         const activeVideo = sharingRef.current && screenStreamRef.current?.getVideoTracks()?.[0]
           ? screenStreamRef.current.getVideoTracks()[0]
@@ -456,6 +485,7 @@ export default function LiveClassRoom() {
           const pc = ensurePc(msg.from, msg);
           if (!pc) return;
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          await flushIce(msg.from, pc);
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
           socket.emit("class:answer", { to: msg.from, sdp: ans });
@@ -467,14 +497,20 @@ export default function LiveClassRoom() {
           const pc = pcsRef.current[msg.from];
           if (pc && pc.signalingState !== "stable") {
             await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+            await flushIce(msg.from, pc);
           }
         } catch { /* ignore */ }
       });
 
       socket.on("class:ice", async (msg: any) => {
         try {
+          if (!msg.candidate) return;
           const pc = pcsRef.current[msg.from];
-          if (pc && msg.candidate) await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          if (!pc || !pc.remoteDescription) {
+            (iceQueueRef.current[msg.from] ??= []).push(msg.candidate);
+            return;
+          }
+          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
         } catch { /* ignore */ }
       });
 
@@ -495,6 +531,7 @@ export default function LiveClassRoom() {
       socket.on("class:peer-left", ({ socketId }: { socketId: string }) => {
         try { pcsRef.current[socketId]?.close(); } catch { /* ignore */ }
         delete pcsRef.current[socketId];
+        delete iceQueueRef.current[socketId];
         setPeers(prev => {
           const next = { ...prev };
           delete next[socketId];

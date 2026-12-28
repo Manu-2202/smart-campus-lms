@@ -221,7 +221,23 @@ r.get("/", ah(async (req, res) => {
   ok(res, items);
 }));
 
-// Staff Publish Class list: all classes that have auto-recordings
+function sortRecordingsLIFO(docs: any[]) {
+  return docs
+    .map((raw: any) => {
+      const d = typeof raw?.toObject === "function" ? raw.toObject() : { ...raw };
+      const recs = Array.isArray(d.recordings) ? [...d.recordings] : [];
+      recs.sort((a: any, b: any) => new Date(b?.recordedAt || 0).getTime() - new Date(a?.recordedAt || 0).getTime());
+      d.recordings = recs;
+      return d;
+    })
+    .sort((a: any, b: any) => {
+      const aTs = new Date(a.recordings?.[0]?.recordedAt || a.publishedAt || a.updatedAt || a.scheduledAt || 0).getTime();
+      const bTs = new Date(b.recordings?.[0]?.recordedAt || b.publishedAt || b.updatedAt || b.scheduledAt || 0).getTime();
+      return bTs - aTs;
+    });
+}
+
+// Staff Publish Class list: all classes that have auto-recordings (Last Come First Served)
 r.get("/recordings/list", requireRole(...staff), ah(async (req, res) => {
   const q: any = {
     ...tenantQuery(req, { collegeId: req.query.collegeId, scopeDeptFor: [] }),
@@ -233,12 +249,13 @@ r.get("/recordings/list", requireRole(...staff), ah(async (req, res) => {
     .limit(200)
     .populate("collegeId", "name code")
     .populate("publishedCollegeIds", "name code")
+    .populate("publishedUserIds", "name email rollNo")
     .populate("instructor", "name email")
     .populate("recordings.recordedBy", "name email");
-  ok(res, items);
+  ok(res, sortRecordingsLIFO(items));
 }));
 
-// User / Student Published Class Recordings list (default home college + Super Admin selected target colleges)
+// User / Student Published Class Recordings list (Last Come First Served, college + targeted students)
 r.get("/recordings/published", ah(async (req, res) => {
   const u = req.user!;
   const baseFilter: any = {
@@ -254,9 +271,21 @@ r.get("/recordings/published", ah(async (req, res) => {
   } else if (u.role === "student") {
     if (!u.collegeId) return ok(res, []);
     const cid = oid(String(u.collegeId));
-    baseFilter.$or = [
-      { publishedCollegeIds: cid },
-      { collegeId: cid, $or: [{ assignedUsers: u.id }, { assignedUsers: { $size: 0 } }] },
+    const studentUid = oid(String(u.id));
+    baseFilter.$and = [
+      {
+        $or: [
+          { publishedCollegeIds: cid },
+          { collegeId: cid, $or: [{ assignedUsers: studentUid }, { assignedUsers: { $size: 0 } }] },
+        ],
+      },
+      {
+        $or: [
+          { publishedUserIds: { $exists: false } },
+          { publishedUserIds: { $size: 0 } },
+          { publishedUserIds: studentUid },
+        ],
+      },
     ];
   } else {
     if (!u.collegeId) return ok(res, []);
@@ -268,8 +297,9 @@ r.get("/recordings/published", ah(async (req, res) => {
     .limit(200)
     .populate("collegeId", "name code")
     .populate("publishedCollegeIds", "name code")
+    .populate("publishedUserIds", "name email rollNo")
     .populate("instructor", "name email");
-  ok(res, items);
+  ok(res, sortRecordingsLIFO(items));
 }));
 
 r.get("/:id", ah(async (req, res) => {
@@ -704,7 +734,10 @@ r.get("/:id/recording/:recId", ah(async (req, res) => {
     if (uCid !== homeCid && !inPublishedCol) {
       throw new ApiError(403, "TENANT_FORBIDDEN", "Recording not shared with your tutor");
     }
-    if (uCid === homeCid && !inPublishedCol && oc.assignedUsers?.length && !oc.assignedUsers.some(x => String(x) === u.id)) {
+    if (oc.publishedUserIds?.length && !oc.publishedUserIds.some(x => String(x) === u.id)) {
+      throw new ApiError(403, "FORBIDDEN", "This recording was published to selected students only");
+    }
+    if (!oc.publishedUserIds?.length && uCid === homeCid && !inPublishedCol && oc.assignedUsers?.length && !oc.assignedUsers.some(x => String(x) === u.id)) {
       throw new ApiError(403, "FORBIDDEN", "You are not enrolled in this class");
     }
   }
@@ -747,10 +780,11 @@ r.get("/:id/recording/:recId", ah(async (req, res) => {
   }
 }));
 
-// Publish / unpublish class recording (defaults to created college; Super Admin may also select remaining colleges)
+// Publish / unpublish class recording (defaults to created college; Super Admin may also select remaining colleges; optional specific student selection)
 r.patch("/:id/publish-recording", requireRole(...staff), validate(z.object({
   published: z.boolean(),
   targetCollegeIds: z.array(z.string()).optional(),
+  targetUserIds: z.array(z.string()).optional(),
 })), ah(async (req, res) => {
   const existing = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } });
   verifyResourceOwnership(req.user!, existing, { requireDeptMatch: false });
@@ -771,6 +805,33 @@ r.patch("/:id/publish-recording", requireRole(...staff), validate(z.object({
     }
   }
 
+  // Optional universal-search student targeting (empty array resets to college-wide)
+  let validUserIds: string[] = (existing!.publishedUserIds ?? []).map(x => String(x));
+  if (Array.isArray(req.body.targetUserIds)) {
+    const rawUserIds = [...new Set<string>(req.body.targetUserIds.map((id: unknown) => String(id)))].filter(Boolean);
+    if (rawUserIds.length) {
+      const userFilter: any = {
+        _id: { $in: rawUserIds },
+        role: "student",
+        active: true,
+        deletedAt: { $exists: false },
+      };
+      if (req.user!.role !== "super_admin") {
+        userFilter.collegeId = existing!.collegeId;
+      }
+      const matchedUsers = await User.find(userFilter).select("_id collegeId");
+      validUserIds = matchedUsers.map(u => String(u._id));
+      if (req.user!.role === "super_admin") {
+        for (const mu of matchedUsers) {
+          if (mu.collegeId) targetIds.push(String(mu.collegeId));
+        }
+        targetIds = [...new Set<string>(targetIds)];
+      }
+    } else {
+      validUserIds = [];
+    }
+  }
+
   const wasPublished = !!existing!.recordingPublished;
   const updated = await OnlineClass.findByIdAndUpdate(
     req.params.id,
@@ -778,6 +839,7 @@ r.patch("/:id/publish-recording", requireRole(...staff), validate(z.object({
       $set: {
         recordingPublished: req.body.published,
         publishedCollegeIds: targetIds.map(id => oid(id)),
+        publishedUserIds: validUserIds.map(id => oid(id)),
         ...(req.body.published ? { publishedAt: new Date() } : {}),
       },
     },
@@ -785,15 +847,18 @@ r.patch("/:id/publish-recording", requireRole(...staff), validate(z.object({
   )
     .populate("collegeId", "name code")
     .populate("publishedCollegeIds", "name code")
+    .populate("publishedUserIds", "name email rollNo")
     .populate("instructor", "name email");
 
   if (req.body.published && !wasPublished) {
-    const targets = await User.find({
-      collegeId: { $in: targetIds },
-      role: "student",
-      active: true,
-      deletedAt: { $exists: false },
-    }).select("_id collegeId");
+    const targets = validUserIds.length
+      ? await User.find({ _id: { $in: validUserIds }, active: true, deletedAt: { $exists: false } }).select("_id collegeId")
+      : await User.find({
+          collegeId: { $in: targetIds },
+          role: "student",
+          active: true,
+          deletedAt: { $exists: false },
+        }).select("_id collegeId");
     if (targets.length) {
       await Notification.insertMany(targets.map(t => ({
         collegeId: t.collegeId,

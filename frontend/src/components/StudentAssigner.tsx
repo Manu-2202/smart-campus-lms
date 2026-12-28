@@ -6,7 +6,7 @@ export function StudentAssigner({ selected, onChange, collegeId, maxHeight = "ma
   const [search, setSearch] = useState("");
   const { data: students = [], isLoading } = useQuery({
     queryKey: ["students-list", collegeId ?? "all"],
-    queryFn: () => get("/admin/users", { role: "student", ...(collegeId ? { collegeId } : {}), pageSize: 200 }),
+    queryFn: () => get("/admin/users", { role: "student", ...(collegeId ? { collegeId } : {}), pageSize: 500 }),
   });
 
   const filtered = useMemo(() => {

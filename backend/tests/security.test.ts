@@ -539,6 +539,34 @@ test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel,
   assert.ok(stuPubB2.json.data.some((x: any) => String(x._id) === ocId));
   assert.equal((await stuB1.req("GET", `/api/online-classes/${ocId}/recording/${recId}`)).status, 200);
 
+  // Upload a second newer recording -> verify Last Come First Served (LIFO) ordering on recordings
+  const recUp2 = await admA.req(
+    "POST",
+    `/api/online-classes/${ocId}/recording?durationSec=15&filename=part2.webm`,
+    undefined,
+    { buf: Buffer.from("WEBM_NEWER_CLIP_BYTES"), type: "video/webm;codecs=vp8,opus" }
+  );
+  assert.equal(recUp2.status, 200);
+  const recId2 = recUp2.json.data.recording._id;
+  const listA2 = await admA.req("GET", "/api/online-classes/recordings/list");
+  assert.equal(listA2.status, 200);
+  const ocRecs = listA2.json.data.find((x: any) => String(x._id) === ocId)?.recordings ?? [];
+  assert.equal(ocRecs.length, 2);
+  assert.equal(String(ocRecs[0]._id), String(recId2));
+
+  // Targeted universal-search publish -> only selected student (stuB) can view & stream when targetUserIds is set
+  const pubTargeted = await sa.req("PATCH", `/api/online-classes/${ocId}/publish-recording`, {
+    published: true,
+    targetUserIds: [String(stuB._id)],
+  });
+  assert.equal(pubTargeted.status, 200);
+  const stuAPubBlocked = await stu1.req("GET", "/api/online-classes/recordings/published");
+  assert.ok(!stuAPubBlocked.json.data.some((x: any) => String(x._id) === ocId));
+  assert.equal((await stu1.req("GET", `/api/online-classes/${ocId}/recording/${recId}`)).status, 403);
+  const stuBPubOk = await stuB1.req("GET", "/api/online-classes/recordings/published");
+  assert.ok(stuBPubOk.json.data.some((x: any) => String(x._id) === ocId));
+  assert.equal((await stuB1.req("GET", `/api/online-classes/${ocId}/recording/${recId}`)).status, 200);
+
   const cancelRes = await admA.req("PATCH", `/api/online-classes/${ocId}/cancel`, {});
   assert.equal(cancelRes.status, 200);
   assert.equal(cancelRes.json.data.status, "cancelled");

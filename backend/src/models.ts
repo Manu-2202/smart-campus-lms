@@ -648,6 +648,7 @@ const onlineClassSchema = new Schema({
   }],
   recordingPublished: { type: Boolean, default: false, index: true },
   publishedCollegeIds: [{ ...ref("College"), index: true }],
+  publishedUserIds: [{ ...ref("User"), index: true }],
   publishedAt: Date,
   status: { type: String, enum: ["scheduled", "live", "completed", "cancelled"], default: "scheduled", index: true },
   createdBy: ref("User"),

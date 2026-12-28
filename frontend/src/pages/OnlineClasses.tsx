@@ -82,7 +82,8 @@ export default function OnlineClasses() {
   const classes = useQuery({
     queryKey: ["online-classes", staff ? activeCol || "all" : "mine"],
     queryFn: () => get("/online-classes", staff && activeCol ? { collegeId: activeCol } : {}),
-    refetchInterval: 15_000,
+    refetchInterval: 10_000,
+    refetchOnMount: "always",
   });
 
   const dashboard = useQuery({
@@ -101,14 +102,16 @@ export default function OnlineClasses() {
     queryKey: ["online-classes-recordings", activeCol || "all"],
     queryFn: () => get("/online-classes/recordings/list", activeCol ? { collegeId: activeCol } : {}),
     enabled: staff,
-    refetchInterval: 15_000,
+    refetchInterval: 10_000,
+    refetchOnMount: "always",
   });
 
   const publishedRecordings = useQuery({
     queryKey: ["online-classes-published-recordings", activeCol || "all"],
     queryFn: () => get("/online-classes/recordings/published", staff && activeCol ? { collegeId: activeCol } : {}),
     enabled: !!me,
-    refetchInterval: 15_000,
+    refetchInterval: 10_000,
+    refetchOnMount: "always",
   });
 
   const studentsQuery = useQuery({
@@ -822,6 +825,9 @@ export default function OnlineClasses() {
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="truncate font-semibold text-base text-zinc-900 dark:text-white">{c.title}</h3>
                             <StatusBadge label={c.recordingPublished ? "Published" : "Unpublished"} tone={c.recordingPublished ? "success" : "warning"} />
+                            {(c.status === "completed" || Date.now() >= new Date(c.endTime || (new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000)).getTime()) && (
+                              <StatusBadge label="End Time Completed" tone="neutral" />
+                            )}
                             {selectedStuCount > 0 && (
                               <StatusBadge label={`${selectedStuCount} Selected Student(s)`} tone="indigo" />
                             )}

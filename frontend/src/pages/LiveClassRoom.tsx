@@ -167,10 +167,12 @@ export default function LiveClassRoom() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordingActive, setRecordingActive] = useState(false);
   const [savingRec, setSavingRec] = useState(false);
+  const [autoSavedAtEnd, setAutoSavedAtEnd] = useState(false);
   const [overtimeStage, setOvertimeStage] = useState<0 | 1 | 2>(0);
   const [overtimeCountdownSec, setOvertimeCountdownSec] = useState(0);
   const overtimeStageRef = useRef<0 | 1 | 2 | 3>(0);
   const joinedAtRef = useRef<number>(0);
+  const savingRecRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
@@ -250,7 +252,8 @@ export default function LiveClassRoom() {
         if (overtimeStageRef.current < 1) {
           overtimeStageRef.current = 1;
           setOvertimeStage(1);
-          toast.warning("1st Warning: Class time completed", "Scheduled end time reached. 2nd warning in 10 minutes.");
+          toast.warning("1st Warning: Class time completed", "Scheduled end time reached — saving auto-recording to Publish Class. 2nd warning in 10 minutes.");
+          if (staff) void stopRecorderAndUpload(false, true);
         }
         setOvertimeCountdownSec(Math.max(0, Math.ceil((warn2At - now) / 1000)));
       }
@@ -260,12 +263,14 @@ export default function LiveClassRoom() {
     return () => window.clearInterval(iv);
   }, [joined, cls?.endTime, cls?.scheduledAt, cls?.durationMin, staff]);
 
-  const stopRecorderAndUpload = async (markCompleted = false): Promise<boolean> => {
+  const stopRecorderAndUpload = async (markCompleted = false, restartAfter = false): Promise<boolean> => {
+    if (savingRecRef.current) return false;
     if (recTimerRef.current) { window.clearInterval(recTimerRef.current); recTimerRef.current = null; }
     if (recDrawIntervalRef.current) { window.clearInterval(recDrawIntervalRef.current); recDrawIntervalRef.current = null; }
 
     const rec = recorderRef.current;
     if (!rec) return false;
+    savingRecRef.current = true;
     recorderRef.current = null;
     setRecordingActive(false);
 
@@ -295,7 +300,12 @@ export default function LiveClassRoom() {
     recScreenVideoElRef.current = null;
     recCanvasRef.current = null;
 
-    if (!blob || blob.size === 0) return false;
+    if (!blob || blob.size === 0) {
+      savingRecRef.current = false;
+      recChunksRef.current = [];
+      if (restartAfter && cls) startAutoRecording(cls);
+      return false;
+    }
 
     const durationSec = Math.max(1, Math.round((Date.now() - recStartTsRef.current) / 1000));
     const safeTitle = String(cls?.title || "class-recording").replace(/[^\w.\- ]/g, "_").trim() || "class-recording";
@@ -309,14 +319,19 @@ export default function LiveClassRoom() {
       if (markCompleted) {
         await send(`/online-classes/${classId}`, { status: "completed" }, "PATCH").catch(() => {});
       }
+      if (restartAfter) setAutoSavedAtEnd(true);
       toast.success("Class recording saved", "Recording is ready in Publish Class.");
       return true;
     } catch (e: any) {
       toast.error("Recording upload failed", e?.message || "Could not save class recording");
       return false;
     } finally {
+      savingRecRef.current = false;
       setSavingRec(false);
       recChunksRef.current = [];
+      if (restartAfter && cls && overtimeStageRef.current < 3) {
+        startAutoRecording(cls);
+      }
     }
   };
 
@@ -333,7 +348,9 @@ export default function LiveClassRoom() {
   };
 
   useEffect(() => () => {
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+    if (staff && recorderRef.current && recChunksRef.current.length > 0 && !savingRecRef.current) {
+      void stopRecorderAndUpload(false);
+    } else if (recorderRef.current && recorderRef.current.state !== "inactive") {
       try { recorderRef.current.stop(); } catch { /* ignore */ }
     }
     if (recDrawIntervalRef.current) window.clearInterval(recDrawIntervalRef.current);
@@ -954,6 +971,7 @@ export default function LiveClassRoom() {
                 <AlertTriangle size={15} className="shrink-0 text-amber-400" />
                 <span>
                   <b>1st Warning:</b> Scheduled class time completed. 2nd warning in <b className="font-mono">{fmtClockSec(overtimeCountdownSec)}</b> before auto-hangup.
+                  {autoSavedAtEnd && <span className="ml-2 rounded bg-emerald-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">Auto-recording saved to Publish Class</span>}
                 </span>
               </div>
               {staff && (

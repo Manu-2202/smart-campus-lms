@@ -11,6 +11,7 @@ import { get } from "../lib/api";
 import { isSuperAdmin, useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
 import { DataTable, EmptyState, Modal, Page, StatusBadge, fmt } from "../components/ui";
+import { SmartPickerInput } from "../components/DateTimePicker";
 
 function fmtDur(sec?: number) {
   const s = Math.max(0, Math.floor(sec ?? 0));
@@ -391,15 +392,15 @@ export default function Logs() {
               value={action}
               onChange={e => setAction(e.target.value)}
             />
-            <input
-              className="input !py-1.5 text-xs"
+            <SmartPickerInput
+              className="!py-1.5 text-xs"
               type="date"
               title="From date"
               value={from}
               onChange={e => { setPreset("custom"); setFrom(e.target.value); }}
             />
-            <input
-              className="input !py-1.5 text-xs"
+            <SmartPickerInput
+              className="!py-1.5 text-xs"
               type="date"
               title="To date"
               value={to}

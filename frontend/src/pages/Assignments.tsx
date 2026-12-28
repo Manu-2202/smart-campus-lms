@@ -4,6 +4,7 @@ import { CheckCircle2, EyeOff, FileText, Upload } from "lucide-react";
 import { get, send, uploadRaw } from "../lib/api";
 import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
 import { Empty, Modal, Page, fmt, useConfirm, useToast } from "../components/ui";
+import { SmartPickerInput } from "../components/DateTimePicker";
 
 const toLocalInput = (d?: string) => {
   if (!d) return "";
@@ -399,7 +400,7 @@ export default function Assignments() {
           <input className="input" placeholder="Title" value={editing.title} onChange={e => setEditing({ ...editing, title: e.target.value })} />
           <textarea className="input h-20" placeholder="Instructions" value={editing.description ?? ""} onChange={e => setEditing({ ...editing, description: e.target.value })} />
           <div className="grid grid-cols-2 gap-2">
-            <input className="input" type="datetime-local" value={editing.dueDate} onChange={e => setEditing({ ...editing, dueDate: e.target.value })} />
+            <SmartPickerInput type="datetime-local" value={editing.dueDate} onChange={e => setEditing({ ...editing, dueDate: e.target.value })} />
             <input className="input" type="number" placeholder="Max marks" value={editing.maxMarks} onChange={e => setEditing({ ...editing, maxMarks: e.target.value })} />
           </div>
           <label className="flex items-center gap-2 text-sm">

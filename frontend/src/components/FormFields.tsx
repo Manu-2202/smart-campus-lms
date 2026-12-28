@@ -1,14 +1,26 @@
 import { forwardRef, InputHTMLAttributes, SelectHTMLAttributes, useState } from "react";
 import { Eye, EyeOff, Search } from "lucide-react";
+import { SmartPickerInput } from "./DateTimePicker";
 
 export const FormInput = forwardRef<
   HTMLInputElement,
   InputHTMLAttributes<HTMLInputElement> & { label?: string; error?: string; hint?: string }
->(function FormInput({ label, error, hint, className = "", ...props }, ref) {
+>(function FormInput({ label, error, hint, className = "", type, ...props }, ref) {
+  const pickerType: "date" | "time" | "datetime-local" | null =
+    type === "date" ? "date" : type === "time" ? "time" : type === "datetime-local" ? "datetime-local" : null;
   return (
     <div className="space-y-1">
       {label && <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">{label}</label>}
-      <input ref={ref} className={`input ${error ? "!border-red-500 focus:!ring-red-500/20" : ""} ${className}`} {...props} />
+      {pickerType ? (
+        <SmartPickerInput
+          ref={ref}
+          type={pickerType}
+          className={`${error ? "!border-red-500 focus:!ring-red-500/20" : ""} ${className}`}
+          {...props}
+        />
+      ) : (
+        <input ref={ref} type={type} className={`input ${error ? "!border-red-500 focus:!ring-red-500/20" : ""} ${className}`} {...props} />
+      )}
       {error && <p className="text-xs font-medium text-red-600">{error}</p>}
       {!error && hint && <p className="text-[11px] text-slate-400">{hint}</p>}
     </div>

@@ -488,6 +488,57 @@ test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel,
   });
   assert.equal(enrRes.status, 403); // Cross-college student rejected
 
+  // Recording upload, Publish Class default-college & Super Admin multi-college publish
+  const sa = new Client(); await sa.login("super@lms.test", "TestPass1234!");
+  const recUp = await admA.req(
+    "POST",
+    `/api/online-classes/${ocId}/recording?durationSec=42&filename=lecture.webm`,
+    undefined,
+    { buf: Buffer.from("WEBM_MOCK_RECORDING_BYTES"), type: "video/webm" }
+  );
+  assert.equal(recUp.status, 200);
+  const recId = recUp.json.data.recording._id;
+  assert.ok(recId);
+
+  // Admin A sees it in Publish Class; Admin B cannot
+  const listA = await admA.req("GET", "/api/online-classes/recordings/list");
+  assert.equal(listA.status, 200);
+  assert.ok(listA.json.data.some((x: any) => String(x._id) === ocId));
+  const listB = await admB.req("GET", "/api/online-classes/recordings/list");
+  assert.equal(listB.status, 200);
+  assert.ok(!listB.json.data.some((x: any) => String(x._id) === ocId));
+
+  // Admin A publishes -> defaults strictly to College A (even if targetCollegeIds includes College B!)
+  const pubA = await admA.req("PATCH", `/api/online-classes/${ocId}/publish-recording`, {
+    published: true,
+    targetCollegeIds: [String(colB._id)],
+  });
+  assert.equal(pubA.status, 200);
+  assert.equal(pubA.json.data.recordingPublished, true);
+  assert.equal(pubA.json.data.publishedCollegeIds.length, 1);
+  assert.equal(String(pubA.json.data.publishedCollegeIds[0]._id ?? pubA.json.data.publishedCollegeIds[0]), String(colA._id));
+
+  // Student A sees published recording; Student B is still blocked (403 on stream & excluded from published list)
+  const stuPubA = await stu1.req("GET", "/api/online-classes/recordings/published");
+  assert.equal(stuPubA.status, 200);
+  assert.ok(stuPubA.json.data.some((x: any) => String(x._id) === ocId));
+  const stuPubB1 = await stuB1.req("GET", "/api/online-classes/recordings/published");
+  assert.equal(stuPubB1.status, 200);
+  assert.ok(!stuPubB1.json.data.some((x: any) => String(x._id) === ocId));
+  assert.equal((await stuB1.req("GET", `/api/online-classes/${ocId}/recording/${recId}`)).status, 403);
+
+  // Super Admin selects remaining College B too -> Student B now sees & streams the recording cleanly
+  const pubSA = await sa.req("PATCH", `/api/online-classes/${ocId}/publish-recording`, {
+    published: true,
+    targetCollegeIds: [String(colB._id)],
+  });
+  assert.equal(pubSA.status, 200);
+  assert.equal(pubSA.json.data.publishedCollegeIds.length, 2);
+  const stuPubB2 = await stuB1.req("GET", "/api/online-classes/recordings/published");
+  assert.equal(stuPubB2.status, 200);
+  assert.ok(stuPubB2.json.data.some((x: any) => String(x._id) === ocId));
+  assert.equal((await stuB1.req("GET", `/api/online-classes/${ocId}/recording/${recId}`)).status, 200);
+
   const cancelRes = await admA.req("PATCH", `/api/online-classes/${ocId}/cancel`, {});
   assert.equal(cancelRes.status, 200);
   assert.equal(cancelRes.json.data.status, "cancelled");

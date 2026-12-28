@@ -1,11 +1,16 @@
 import crypto from "node:crypto";
-import { Router } from "express";
+import fsSync from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import express, { Router } from "express";
 import { z } from "zod";
+import { env } from "../env.js";
 import { ApiError, ah, audit, authenticate, ok, staff, validate } from "../lib/http.js";
 import { requireRole, resolveCollegeScope, tenantQuery, verifyResourceOwnership } from "../lib/authz.js";
-import { College, EmailLog, Notification, OnlineClass, User } from "../models.js";
+import { College, EmailLog, Notification, OnlineClass, User, oid } from "../models.js";
 import { mailProvider, sendMail } from "../lib/mailer.js";
 import { emitCollege } from "../lib/sockets.js";
+import { downloadUrl, putObject, storageEnabled } from "../lib/storage.js";
 import {
   cancelGoogleCalendarEvent,
   createGoogleMeetEvent,
@@ -14,6 +19,8 @@ import {
 
 const r = Router();
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+const RECORDINGS_DIR = path.resolve(process.cwd(), "uploads", "class-recordings");
+const firstClientOrigin = () => env.CLIENT_ORIGIN.split(",").map(s => s.trim().replace(/\/$/, "")).find(Boolean) || "";
 
 r.use(authenticate);
 
@@ -31,7 +38,7 @@ const createSchema = z.object({
   durationMin: z.coerce.number().int().min(5).max(480).optional(),
   assignedUsers: z.array(z.string()).default([]),
   notifyUsers: z.boolean().default(true),
-  createGoogleMeet: z.boolean().default(true),
+  createGoogleMeet: z.boolean().default(false),
   idempotencyKey: z.string().max(128).optional(),
   status: z.enum(["scheduled", "live", "completed", "cancelled"]).optional(),
 }).refine(v => !v.endTime || v.endTime > v.scheduledAt, { message: "End time must be after start time" });
@@ -73,11 +80,13 @@ function buildClassEmailHtml(oc: {
   instructions?: string;
   scheduledAt: Date;
   endTime?: Date;
-  googleMeetUrl: string;
+  joinUrl: string;
+  isGoogleMeet: boolean;
 }, orgName: string) {
   const dateStr = new Date(oc.scheduledAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
   const startStr = new Date(oc.scheduledAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
   const endStr = oc.endTime ? new Date(oc.endTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "";
+  const ctaLabel = oc.isGoogleMeet ? "Join Google Meet" : "Join Live Class in LMS";
   return `
     <div style="font-family:Inter,system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e4e4e7;border-radius:12px;color:#18181b">
       <div style="font-size:12px;font-weight:600;color:#4f46e5;text-transform:uppercase;letter-spacing:.05em">${esc(orgName)}</div>
@@ -90,8 +99,8 @@ function buildClassEmailHtml(oc: {
         ${oc.description ? `<div><strong>Overview:</strong> ${esc(oc.description)}</div>` : ""}
         ${oc.instructions ? `<div><strong>Instructions:</strong> ${esc(oc.instructions)}</div>` : ""}
       </div>
-      <a href="${esc(oc.googleMeetUrl)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:8px">Join Google Meet</a>
-      <p style="margin:14px 0 0;font-size:12px;color:#71717a;word-break:break-all">Google Meet Link: <a href="${esc(oc.googleMeetUrl)}" style="color:#4f46e5">${esc(oc.googleMeetUrl)}</a></p>
+      <a href="${esc(oc.joinUrl)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:8px">${ctaLabel}</a>
+      <p style="margin:14px 0 0;font-size:12px;color:#71717a;word-break:break-all">Class Link: <a href="${esc(oc.joinUrl)}" style="color:#4f46e5">${esc(oc.joinUrl)}</a></p>
     </div>
   `;
 }
@@ -100,15 +109,18 @@ async function deliverClassInvitations(oc: any, recipientUsers: any[]) {
   let emailSent = 0;
   let emailSkipped = 0;
   let emailFailed = 0;
-  const joinUrl = oc.googleMeetUrl || oc.meetUrl;
-  if (!recipientUsers.length || !joinUrl) return { emailSent, emailSkipped, emailFailed };
+  const origin = firstClientOrigin();
+  const lmsUrl = origin ? `${origin}/class/${oc._id}` : `/class/${oc._id}`;
+  const meetLink = oc.googleMeetUrl || oc.meetUrl;
+  const joinUrl = meetLink || lmsUrl;
+  if (!recipientUsers.length) return { emailSent, emailSkipped, emailFailed };
 
   const whenText = `${new Date(oc.scheduledAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}, ${new Date(oc.scheduledAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`;
   await Notification.insertMany(recipientUsers.map(u => ({
     collegeId: oc.collegeId?._id ?? oc.collegeId,
     user: u._id,
     title: `Online Class: ${oc.title}`,
-    body: `${oc.subject ? `${oc.subject} · ` : ""}${whenText}. Join Google Meet: ${joinUrl}`,
+    body: `${oc.subject ? `${oc.subject} · ` : ""}${whenText}. Join class: ${joinUrl}`,
     type: "online_class",
   }))).catch(() => {});
 
@@ -127,7 +139,8 @@ async function deliverClassInvitations(oc: any, recipientUsers: any[]) {
     instructions: oc.instructions,
     scheduledAt: oc.scheduledAt,
     endTime: oc.endTime,
-    googleMeetUrl: joinUrl,
+    joinUrl,
+    isGoogleMeet: !!meetLink,
   }, orgName);
 
   for (const u of recipientUsers) {
@@ -201,15 +214,68 @@ r.get("/", ah(async (req, res) => {
     .sort({ scheduledAt: -1 })
     .limit(200)
     .populate("collegeId", "name code")
+    .populate("publishedCollegeIds", "name code")
     .populate("instructor", "name email")
     .populate("createdBy", "name email")
     .populate("assignedUsers", "name email rollNo");
   ok(res, items);
 }));
 
+// Staff Publish Class list: all classes that have auto-recordings
+r.get("/recordings/list", requireRole(...staff), ah(async (req, res) => {
+  const q: any = {
+    ...tenantQuery(req, { collegeId: req.query.collegeId, scopeDeptFor: [] }),
+    "recordings.0": { $exists: true },
+    deletedAt: { $exists: false },
+  };
+  const items = await OnlineClass.find(q)
+    .sort({ updatedAt: -1 })
+    .limit(200)
+    .populate("collegeId", "name code")
+    .populate("publishedCollegeIds", "name code")
+    .populate("instructor", "name email")
+    .populate("recordings.recordedBy", "name email");
+  ok(res, items);
+}));
+
+// User / Student Published Class Recordings list (default home college + Super Admin selected target colleges)
+r.get("/recordings/published", ah(async (req, res) => {
+  const u = req.user!;
+  const baseFilter: any = {
+    deletedAt: { $exists: false },
+    recordingPublished: true,
+    "recordings.0": { $exists: true },
+  };
+  if (u.role === "super_admin") {
+    if (req.query.collegeId) {
+      const cid = oid(String(req.query.collegeId));
+      baseFilter.$or = [{ collegeId: cid }, { publishedCollegeIds: cid }];
+    }
+  } else if (u.role === "student") {
+    if (!u.collegeId) return ok(res, []);
+    const cid = oid(String(u.collegeId));
+    baseFilter.$or = [
+      { publishedCollegeIds: cid },
+      { collegeId: cid, $or: [{ assignedUsers: u.id }, { assignedUsers: { $size: 0 } }] },
+    ];
+  } else {
+    if (!u.collegeId) return ok(res, []);
+    const cid = oid(String(u.collegeId));
+    baseFilter.$or = [{ collegeId: cid }, { publishedCollegeIds: cid }];
+  }
+  const items = await OnlineClass.find(baseFilter)
+    .sort({ publishedAt: -1, updatedAt: -1 })
+    .limit(200)
+    .populate("collegeId", "name code")
+    .populate("publishedCollegeIds", "name code")
+    .populate("instructor", "name email");
+  ok(res, items);
+}));
+
 r.get("/:id", ah(async (req, res) => {
   const oc = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } })
     .populate("collegeId", "name code")
+    .populate("publishedCollegeIds", "name code")
     .populate("instructor", "name email")
     .populate("createdBy", "name email")
     .populate("assignedUsers", "name email rollNo");
@@ -355,6 +421,8 @@ r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) =
       endTime,
       durationMin,
       assignedUsers: g.specificIds,
+      publishedCollegeIds: [g.cid],
+      recordingPublished: false,
       status: "scheduled",
       createdBy: req.user!.id,
       notifySentCount: notifyUsers ? g.users.length : 0,
@@ -363,7 +431,7 @@ r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) =
     if (!firstCreated) firstCreated = oc;
     totalRecipients += g.users.length;
 
-    if (notifyUsers && g.users.length && googleMeetUrl) {
+    if (notifyUsers && g.users.length) {
       const popForMail = await OnlineClass.findById(oc._id).populate("collegeId", "name code");
       const stats = await deliverClassInvitations(popForMail, g.users);
       emailSent += stats.emailSent;
@@ -559,6 +627,211 @@ r.delete("/:id", requireRole(...staff), ah(async (req, res) => {
   await OnlineClass.findByIdAndUpdate(req.params.id, { deletedAt: new Date(), status: "cancelled" });
   await audit(req, "online_class.delete", "OnlineClass", req.params.id);
   ok(res, { ok: true });
+}));
+
+// Auto-save / upload live class recording (.webm / .mp4 / .mkv)
+r.post("/:id/recording", requireRole(...staff), express.raw({ type: "*/*", limit: "200mb" }), ah(async (req, res) => {
+  const existing = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } });
+  verifyResourceOwnership(req.user!, existing, { requireDeptMatch: false });
+
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  if (!buf.length) throw new ApiError(400, "EMPTY_RECORDING", "Recording file is empty");
+
+  const rawName = String(req.query.filename || `${existing!.title || "class"}-recording.webm`);
+  const cleanName = path.basename(rawName).replace(/[^\w.\- ]/g, "_").trim() || "recording.webm";
+  const ext = path.extname(cleanName).toLowerCase() || ".webm";
+  const durationSec = Math.max(0, Math.round(Number(req.query.durationSec || 0)));
+  const contentType = ext === ".mp4" ? "video/mp4" : "video/webm";
+
+  let key = "";
+  if (storageEnabled) {
+    key = `class-recordings/${String(existing!.collegeId)}/${crypto.randomUUID()}-${cleanName.replace(/\s+/g, "_")}`;
+    await putObject(key, buf, contentType);
+  } else {
+    await fs.mkdir(RECORDINGS_DIR, { recursive: true });
+    const stored = `${crypto.randomUUID()}-${cleanName.replace(/\s+/g, "_")}`;
+    await fs.writeFile(path.join(RECORDINGS_DIR, stored), buf);
+    key = `local:${stored}`;
+  }
+
+  const recId = oid(crypto.randomBytes(12).toString("hex"));
+  const playbackUrl = `/api/online-classes/${String(existing!._id)}/recording/${String(recId)}`;
+  const recEntry = {
+    _id: recId,
+    name: cleanName,
+    key,
+    url: playbackUrl,
+    durationSec,
+    sizeBytes: buf.length,
+    recordedAt: new Date(),
+    recordedBy: oid(req.user!.id),
+  };
+
+  const defaultColleges = existing!.publishedCollegeIds?.length ? existing!.publishedCollegeIds : [existing!.collegeId];
+  const updated = await OnlineClass.findByIdAndUpdate(
+    req.params.id,
+    {
+      $push: { recordings: recEntry },
+      $set: { publishedCollegeIds: defaultColleges },
+    },
+    { new: true }
+  )
+    .populate("collegeId", "name code")
+    .populate("publishedCollegeIds", "name code")
+    .populate("instructor", "name email");
+
+  await audit(req, "online_class.recording_saved", "OnlineClass", req.params.id, { sizeBytes: buf.length, durationSec });
+  ok(res, { recording: recEntry, item: updated });
+}));
+
+// Stream recording cleanly for authorized users/staff (supports HTTP 206 byte range scrubbing)
+r.get("/:id/recording/:recId", ah(async (req, res) => {
+  const oc = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } });
+  if (!oc) throw new ApiError(404, "NOT_FOUND", "Online class not found");
+
+  const u = req.user!;
+  const uCid = u.collegeId ? String(u.collegeId) : "";
+  const homeCid = String(oc.collegeId);
+  const inPublishedCol = (oc.publishedCollegeIds ?? []).some(c => String(c) === uCid);
+
+  if (u.role === "super_admin") {
+    // allowed
+  } else if (["college_admin", "hod", "faculty"].includes(u.role)) {
+    if (uCid !== homeCid && !(oc.recordingPublished && inPublishedCol)) {
+      throw new ApiError(403, "TENANT_FORBIDDEN", "Cross-tutor recording access denied");
+    }
+  } else {
+    // Student
+    if (!oc.recordingPublished) throw new ApiError(403, "FORBIDDEN", "Class recording is not published yet");
+    if (uCid !== homeCid && !inPublishedCol) {
+      throw new ApiError(403, "TENANT_FORBIDDEN", "Recording not shared with your tutor");
+    }
+    if (uCid === homeCid && !inPublishedCol && oc.assignedUsers?.length && !oc.assignedUsers.some(x => String(x) === u.id)) {
+      throw new ApiError(403, "FORBIDDEN", "You are not enrolled in this class");
+    }
+  }
+
+  const rec = (oc.recordings ?? []).find((x: any) => String(x._id) === req.params.recId) ?? (oc.recordings ?? [])[0];
+  if (!rec || !rec.key) throw new ApiError(404, "NOT_FOUND", "Recording not found");
+
+  if (!rec.key.startsWith("local:")) {
+    const signed = await downloadUrl(String(rec.key), 3600);
+    if (!signed) throw new ApiError(404, "NOT_FOUND", "Recording URL unavailable");
+    return res.redirect(signed);
+  }
+
+  const safe = path.basename(String(rec.key).slice(6));
+  const full = path.join(RECORDINGS_DIR, safe);
+  const stat = await fs.stat(full).catch(() => { throw new ApiError(404, "NOT_FOUND", "Recording file missing"); });
+  const ext = path.extname(safe).toLowerCase();
+  const mime = ext === ".mp4" ? "video/mp4" : "video/webm";
+  const range = req.headers.range;
+
+  if (range) {
+    const parts = range.replace(/bytes=/, "").split("-");
+    const start = parseInt(parts[0], 10);
+    const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+    const chunkSize = end - start + 1;
+    res.writeHead(206, {
+      "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+      "Accept-Ranges": "bytes",
+      "Content-Length": chunkSize,
+      "Content-Type": mime,
+    });
+    fsSync.createReadStream(full, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, {
+      "Content-Length": stat.size,
+      "Content-Type": mime,
+      "Accept-Ranges": "bytes",
+    });
+    fsSync.createReadStream(full).pipe(res);
+  }
+}));
+
+// Publish / unpublish class recording (defaults to created college; Super Admin may also select remaining colleges)
+r.patch("/:id/publish-recording", requireRole(...staff), validate(z.object({
+  published: z.boolean(),
+  targetCollegeIds: z.array(z.string()).optional(),
+})), ah(async (req, res) => {
+  const existing = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } });
+  verifyResourceOwnership(req.user!, existing, { requireDeptMatch: false });
+
+  if (!existing!.recordings?.length) {
+    throw new ApiError(400, "NO_RECORDING", "Record the class first before publishing");
+  }
+
+  const homeCid = String(existing!.collegeId);
+  let targetIds: string[] = [homeCid];
+
+  if (req.user!.role === "super_admin" && Array.isArray(req.body.targetCollegeIds)) {
+    const extraIds = [...new Set<string>(req.body.targetCollegeIds.map((id: unknown) => String(id)))].filter(Boolean);
+    if (extraIds.length) {
+      const validCols = await College.find({ _id: { $in: extraIds }, deletedAt: { $exists: false } }).select("_id");
+      const validSet = new Set(validCols.map(c => String(c._id)));
+      targetIds = [...new Set<string>([homeCid, ...extraIds.filter(id => validSet.has(id))])];
+    }
+  }
+
+  const wasPublished = !!existing!.recordingPublished;
+  const updated = await OnlineClass.findByIdAndUpdate(
+    req.params.id,
+    {
+      $set: {
+        recordingPublished: req.body.published,
+        publishedCollegeIds: targetIds.map(id => oid(id)),
+        ...(req.body.published ? { publishedAt: new Date() } : {}),
+      },
+    },
+    { new: true }
+  )
+    .populate("collegeId", "name code")
+    .populate("publishedCollegeIds", "name code")
+    .populate("instructor", "name email");
+
+  if (req.body.published && !wasPublished) {
+    const targets = await User.find({
+      collegeId: { $in: targetIds },
+      role: "student",
+      active: true,
+      deletedAt: { $exists: false },
+    }).select("_id collegeId");
+    if (targets.length) {
+      await Notification.insertMany(targets.map(t => ({
+        collegeId: t.collegeId,
+        user: t._id,
+        title: `Recorded Class Published: ${existing!.title}`,
+        body: `Watch the recorded session under Online Classes -> Recorded Classes.`,
+        type: "online_class",
+      }))).catch(() => {});
+    }
+  }
+
+  await audit(req, "online_class.publish_recording", "OnlineClass", req.params.id, {
+    published: req.body.published,
+    targetCollegeIds: targetIds,
+  });
+  ok(res, updated);
+}));
+
+r.delete("/:id/recording/:recId", requireRole(...staff), ah(async (req, res) => {
+  const existing = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } });
+  verifyResourceOwnership(req.user!, existing, { requireDeptMatch: false });
+  const rec = (existing!.recordings ?? []).find((x: any) => String(x._id) === req.params.recId);
+  const updated = await OnlineClass.findByIdAndUpdate(
+    req.params.id,
+    { $pull: { recordings: { _id: oid(req.params.recId) } } },
+    { new: true }
+  )
+    .populate("collegeId", "name code")
+    .populate("publishedCollegeIds", "name code");
+  if (rec?.key?.startsWith("local:")) {
+    await fs.unlink(path.join(RECORDINGS_DIR, path.basename(rec.key.slice(6)))).catch(() => {});
+  }
+  if (!updated?.recordings?.length && updated?.recordingPublished) {
+    await OnlineClass.updateOne({ _id: req.params.id }, { $set: { recordingPublished: false } });
+  }
+  ok(res, updated);
 }));
 
 export default r;

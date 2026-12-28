@@ -248,6 +248,18 @@ export function initSockets(server: http.Server) {
     s.on("class:media-state", (d: { classId: string; mic: boolean; cam: boolean }) => {
       if (d?.classId) s.to(`class:${d.classId}`).emit("class:media-state", { socketId: s.id, mic: !!d.mic, cam: !!d.cam });
     });
+    s.on("class:hand", (d: { classId: string; raised: boolean }) => {
+      if (d?.classId) io?.to(`class:${d.classId}`).emit("class:hand", { socketId: s.id, raised: !!d.raised });
+    });
+    s.on("class:end", async (classId: string) => {
+      try {
+        if (!classId || !["super_admin", "college_admin", "hod", "faculty"].includes(u.role)) return;
+        const oc = await OnlineClass.findById(classId).select("collegeId").lean();
+        if (!oc) return;
+        if (u.role !== "super_admin" && String(oc.collegeId) !== String(u.collegeId)) return;
+        io?.to(`class:${classId}`).emit("class:ended", { by: u.name });
+      } catch { /* ignore */ }
+    });
     s.on("class:chat", (d: { classId: string; text: string }) => {
       if (d?.classId && d?.text?.trim()) {
         io?.to(`class:${d.classId}`).emit("class:chat", {

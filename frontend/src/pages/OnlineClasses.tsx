@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertCircle, Calendar as CalendarIcon, CheckCircle2, ChevronLeft, ChevronRight,
-  Clock, Copy, Edit3, ExternalLink, List, Mail, MonitorPlay,
-  Plus, Share2, ShieldAlert, Users, Video,
+  Clock, Copy, Edit3, ExternalLink, Film, Globe2, List, Mail, MonitorPlay,
+  Play, Plus, Radio, Share2, ShieldAlert, Trash2, Users, Video,
 } from "lucide-react";
 import { get, send } from "../lib/api";
 import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
@@ -15,7 +15,14 @@ import {
 } from "../components/ui";
 import { StudentAssigner } from "../components/StudentAssigner";
 
-type ClassTab = "all" | "create";
+type ClassTab = "all" | "create" | "publish" | "recordings";
+
+function fmtDurSec(sec?: number) {
+  const s = Math.max(0, Math.floor(sec ?? 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return m > 0 ? `${m}m ${rem}s` : `${rem}s`;
+}
 
 const fmtDate = (v?: string) =>
   v ? new Date(v).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
@@ -63,7 +70,7 @@ export default function OnlineClasses() {
   const staff = isStaff(me?.role);
   const sa = isSuperAdmin(me?.role);
 
-  const validTabs: ClassTab[] = staff ? ["all", "create"] : ["all"];
+  const validTabs: ClassTab[] = staff ? ["all", "create", "publish"] : ["all", "recordings"];
   const urlTab = sp.get("tab") as ClassTab | null;
   const activeTab: ClassTab = urlTab && validTabs.includes(urlTab) ? urlTab : "all";
   const setTab = (next: ClassTab) => setSp({ tab: next }, { replace: true });
@@ -89,6 +96,18 @@ export default function OnlineClasses() {
     enabled: staff,
   });
 
+  const staffRecordings = useQuery({
+    queryKey: ["online-classes-recordings", activeCol || "all"],
+    queryFn: () => get("/online-classes/recordings/list", activeCol ? { collegeId: activeCol } : {}),
+    enabled: staff,
+  });
+
+  const publishedRecordings = useQuery({
+    queryKey: ["online-classes-published-recordings", activeCol || "all"],
+    queryFn: () => get("/online-classes/recordings/published", staff && activeCol ? { collegeId: activeCol } : {}),
+    enabled: !!me,
+  });
+
   const studentsQuery = useQuery({
     queryKey: ["oc-students", activeCol || "all"],
     queryFn: () => get("/admin/users", { ...(activeCol ? { collegeId: activeCol } : {}), role: "student", pageSize: 300 }),
@@ -107,6 +126,7 @@ export default function OnlineClasses() {
     assignedUsers: [] as string[],
     instructions: "",
     notifyUsers: true,
+    createGoogleMeet: false,
   });
 
   const [f, setF] = useState<any>(blankForm);
@@ -131,6 +151,9 @@ export default function OnlineClasses() {
   const [savingEdit, setSavingEdit] = useState(false);
   const [savingEnroll, setSavingEnroll] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const [targetMap, setTargetMap] = useState<Record<string, string[]>>({});
+  const [pubBusyId, setPubBusyId] = useState<string | null>(null);
+  const [watchRec, setWatchRec] = useState<{ title: string; subtitle?: string; url: string } | null>(null);
 
   useEffect(() => {
     if (me && !f.instructorName && !f.instructorEmail) {
@@ -176,6 +199,50 @@ export default function OnlineClasses() {
   }, [rows, statusFilter]);
 
   const meetUrlOf = (c: any) => c?.googleMeetUrl || c?.meetUrl || "";
+  const lmsClassUrlOf = (c: any) => `${window.location.origin}/class/${c?._id}`;
+
+  const getSelectedCollegesForClass = (c: any): string[] => {
+    const homeId = String(c.collegeId?._id ?? c.collegeId ?? "");
+    const stored = targetMap[c._id] ?? (c.publishedCollegeIds ?? []).map((x: any) => String(x?._id ?? x)).filter(Boolean);
+    return [...new Set([homeId, ...stored].filter(Boolean))];
+  };
+
+  const toggleExtraCollege = (classObj: any, colId: string) => {
+    const homeId = String(classObj.collegeId?._id ?? classObj.collegeId ?? "");
+    if (colId === homeId) return; // Home created college stays default
+    const cur = getSelectedCollegesForClass(classObj);
+    const next = cur.includes(colId) ? cur.filter(x => x !== colId) : [...cur, colId];
+    setTargetMap(prev => ({ ...prev, [classObj._id]: [...new Set([homeId, ...next])] }));
+  };
+
+  const publishRecording = async (c: any, published: boolean) => {
+    setPubBusyId(c._id);
+    try {
+      const targetCollegeIds = sa ? getSelectedCollegesForClass(c) : [String(c.collegeId?._id ?? c.collegeId)];
+      await send(`/online-classes/${c._id}/publish-recording`, { published, targetCollegeIds }, "PATCH");
+      toast.success(published ? "Class recording published" : "Class recording unpublished", published ? "Visible in user Recorded Classes tab for selected tutor(s)." : "Hidden from user Recorded Classes.");
+      qc.invalidateQueries({ queryKey: ["online-classes-recordings"] });
+      qc.invalidateQueries({ queryKey: ["online-classes-published-recordings"] });
+      qc.invalidateQueries({ queryKey: ["online-classes"] });
+    } catch (e: any) {
+      toast.error("Publish failed", e?.message || "Could not update publish settings");
+    } finally {
+      setPubBusyId(null);
+    }
+  };
+
+  const deleteRecording = async (c: any, recId: string) => {
+    const ok = await confirm({ variant: "delete", title: "Delete class recording?", confirmLabel: "Delete Recording" });
+    if (!ok) return;
+    try {
+      await send(`/online-classes/${c._id}/recording/${recId}`, {}, "DELETE");
+      toast.success("Recording deleted");
+      qc.invalidateQueries({ queryKey: ["online-classes-recordings"] });
+      qc.invalidateQueries({ queryKey: ["online-classes-published-recordings"] });
+    } catch (e: any) {
+      toast.error("Delete failed", e?.message || "Could not delete recording");
+    }
+  };
 
   const copyMeetUrl = async (url: string) => {
     try {
@@ -249,7 +316,7 @@ export default function OnlineClasses() {
     try {
       const res = await send("/online-classes", {
         ...(activeCol ? { collegeId: activeCol } : {}),
-        createGoogleMeet: true,
+        createGoogleMeet: !!f.createGoogleMeet,
         idempotencyKey,
         title: f.title.trim(),
         subject: f.subject.trim(),
@@ -271,7 +338,7 @@ export default function OnlineClasses() {
       qc.invalidateQueries({ queryKey: ["online-classes"] });
       qc.invalidateQueries({ queryKey: ["online-classes-dashboard"] });
     } catch (err: any) {
-      setFormError(err?.message || "Could not create Google Meet online class.");
+      setFormError(err?.message || "Could not create online class.");
     } finally {
       setBusy(false);
     }
@@ -421,20 +488,15 @@ export default function OnlineClasses() {
 
   const renderCreateForm = (insideModal: boolean) => (
     <form onSubmit={submitCreateClass} className="space-y-4">
-      {!gConf?.configured && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-          <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600" />
-          <div className="space-y-1">
-            <div className="font-semibold">Google Calendar / Meet API requires authentication</div>
-            <p className="text-amber-800/90 dark:text-amber-300/90">
-              Online Classes share the same Google Calendar OAuth connection as Virtual Interviews.{" "}
-              <button type="button" onClick={() => setSetupOpen(true)} className="font-semibold underline">
-                Open Google Meet Setup
-              </button>
-            </p>
-          </div>
+      <div className="flex items-start gap-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3 text-xs text-zinc-700 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-zinc-200">
+        <Video size={16} className="mt-0.5 shrink-0 text-indigo-600" />
+        <div>
+          <div className="font-semibold text-zinc-900 dark:text-white">Launches Inside Smart Campus LMS With Auto-Recording</div>
+          <p className="mt-0.5 text-zinc-600 dark:text-zinc-400">
+            Classes run directly inside your LMS classroom (HD video, audio, screen share, live chat, participants) and automatically record into <b>Publish Class</b>.
+          </p>
         </div>
-      )}
+      </div>
 
       {formError && (
         <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
@@ -547,10 +609,19 @@ export default function OnlineClasses() {
 
       <ToggleSwitch
         label="Send Student Invitations & Notifications"
-        description="Automatically deliver the Google Meet joining link to enrolled students."
+        description="Automatically deliver the live classroom joining link to enrolled students."
         checked={!!f.notifyUsers}
         onChange={v => setF((p: any) => ({ ...p, notifyUsers: v }))}
       />
+
+      {gConf?.configured && (
+        <ToggleSwitch
+          label="Also generate external Google Meet link (optional)"
+          description="Attach a secondary Google Calendar Meet link alongside the LMS classroom."
+          checked={!!f.createGoogleMeet}
+          onChange={v => setF((p: any) => ({ ...p, createGoogleMeet: v }))}
+        />
+      )}
 
       <div className="flex items-center justify-end gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
         {insideModal && (
@@ -560,7 +631,7 @@ export default function OnlineClasses() {
         )}
         <button type="submit" className="btn text-xs" disabled={busy}>
           <Video size={14} />
-          {busy ? "Creating Google Meet Class…" : "Create Google Meet Class"}
+          {busy ? "Creating Online Class…" : "Create Live Class"}
         </button>
       </div>
     </form>
@@ -600,7 +671,7 @@ export default function OnlineClasses() {
               {gConf?.configured ? "Google Meet Connected" : "Google Setup"}
             </button>
           )}
-          {staff && activeTab !== "create" && (
+          {staff && (activeTab === "all") && (
             <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-[#111114]">
               <button
                 type="button"
@@ -627,11 +698,12 @@ export default function OnlineClasses() {
       }
     >
       {/* Navigation Tabs */}
-      {staff && (
+      {staff ? (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
           {[
             { id: "all", label: "All Classes", count: counts.all },
             { id: "create", label: "Create New Class" },
+            { id: "publish", label: "Publish Class", count: (staffRecordings.data ?? []).length },
           ].map((t: any) => {
             const active = activeTab === t.id;
             return (
@@ -657,11 +729,167 @@ export default function OnlineClasses() {
             );
           })}
         </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+          {[
+            { id: "all", label: "Enrolled Classes", count: counts.all },
+            { id: "recordings", label: "Recorded Classes", count: (publishedRecordings.data ?? []).length },
+          ].map((t: any) => {
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  active
+                    ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+                }`}
+              >
+                <span>{t.label}</span>
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                  active ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900" : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                }`}>
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       )}
 
       {/* Staff View */}
       {staff ? (
-        activeTab === "create" ? (
+        activeTab === "publish" ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">Publish Recorded Classes</h2>
+                  <p className="text-xs text-zinc-500">
+                    {sa
+                      ? "Classes automatically record into this tab. By default each class publishes to its created college; you can also select remaining colleges below."
+                      : "All auto-recorded classes for your tutor appear here. Publish to make recordings visible in the user Recorded Classes tab."}
+                  </p>
+                </div>
+                <StatusBadge label={`${(staffRecordings.data ?? []).length} Recorded Class(es)`} tone="indigo" />
+              </div>
+            </div>
+
+            {!(staffRecordings.data ?? []).length ? (
+              <EmptyState
+                text="No class recordings yet. Launch a class inside the LMS — recording starts automatically and appears here when you end the class."
+                icon={Film}
+              />
+            ) : (
+              <div className="grid gap-4 lg:grid-cols-2">
+                {(staffRecordings.data ?? []).map((c: any) => {
+                  const recs: any[] = c.recordings ?? [];
+                  const latest = recs[recs.length - 1];
+                  const homeColId = String(c.collegeId?._id ?? c.collegeId ?? "");
+                  const homeColName = c.collegeId?.name ?? "Created College";
+                  const selectedCols = getSelectedCollegesForClass(c);
+                  const remainingCols = (colleges.data ?? []).filter((col: any) => String(col._id) !== homeColId);
+                  const busyPub = pubBusyId === c._id;
+
+                  return (
+                    <div key={c._id} className="card space-y-3.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="truncate font-semibold text-base text-zinc-900 dark:text-white">{c.title}</h3>
+                            <StatusBadge label={c.recordingPublished ? "Published" : "Unpublished"} tone={c.recordingPublished ? "success" : "warning"} />
+                          </div>
+                          <div className="mt-0.5 text-xs text-zinc-500">
+                            {c.subject ? `${c.subject} · ` : ""}{c.instructorName || c.instructor?.name || "Instructor"} · Home: <b>{homeColName}</b>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => deleteRecording(c, latest._id)}
+                          className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                          title="Delete recording"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+
+                      {latest?.url && (
+                        <div className="overflow-hidden rounded-xl border border-zinc-200/80 bg-black dark:border-zinc-800">
+                          <video src={latest.url} controls preload="metadata" className="aspect-video w-full" />
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+                        <span>Recorded: {fmtDate(latest?.recordedAt || c.scheduledAt)} · {fmtDurSec(latest?.durationSec)}</span>
+                        <span>{recs.length} clip(s) · {((latest?.sizeBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB</span>
+                      </div>
+
+                      {/* Target Colleges Selection */}
+                      <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/40">
+                        <div className="flex items-center gap-1.5 font-semibold text-zinc-700 dark:text-zinc-200">
+                          <Globe2 size={13} className="text-indigo-500" />
+                          <span>Publish Target Tutor / College Scope</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-2.5 py-1 text-xs font-medium text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+                            <input type="checkbox" checked readOnly className="h-3.5 w-3.5 accent-indigo-600" />
+                            <span>{homeColName}</span>
+                            <span className="text-[10px] opacity-75">(Default)</span>
+                          </label>
+                          {sa && remainingCols.map((col: any) => {
+                            const checked = selectedCols.includes(String(col._id));
+                            return (
+                              <label
+                                key={col._id}
+                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                                  checked
+                                    ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"
+                                    : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="h-3.5 w-3.5 accent-indigo-600"
+                                  checked={checked}
+                                  onChange={() => toggleExtraCollege(c, String(col._id))}
+                                />
+                                <span>{col.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                        {c.recordingPublished && (
+                          <button
+                            type="button"
+                            disabled={busyPub}
+                            onClick={() => publishRecording(c, false)}
+                            className="btn-ghost text-xs text-red-600"
+                          >
+                            Unpublish
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busyPub}
+                          onClick={() => publishRecording(c, true)}
+                          className="btn text-xs"
+                        >
+                          <CheckCircle2 size={14} />
+                          {busyPub ? "Saving…" : c.recordingPublished ? "Update Published Targets" : "Publish Class Recording"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : activeTab === "create" ? (
           <div className="mx-auto max-w-3xl card">
             <div className="mb-4 flex items-center gap-2.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
               <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
@@ -846,29 +1074,36 @@ export default function OnlineClasses() {
                   },
                   {
                     key: "meet",
-                    label: "Google Meet Link",
+                    label: "LMS Classroom",
                     render: (c: any) => {
-                      const url = meetUrlOf(c);
-                      if (!url) return <span className="text-xs text-zinc-400">—</span>;
+                      const extUrl = meetUrlOf(c);
+                      const closed = c.status === "completed" || c.status === "cancelled";
                       return (
-                        <div className="flex items-center gap-1">
-                          <a
-                            href={url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex max-w-[175px] items-center gap-1 truncate rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link
+                            to={`/class/${c._id}`}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
+                              closed
+                                ? "border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400"
+                                : "border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                            }`}
                           >
                             <Video size={11} className="shrink-0" />
-                            <span className="truncate">{url.replace("https://", "")}</span>
-                          </a>
+                            <span>{closed ? "Open Room" : "Launch LMS Class"}</span>
+                          </Link>
                           <button
                             type="button"
-                            onClick={() => copyMeetUrl(url)}
+                            onClick={() => copyMeetUrl(extUrl || lmsClassUrlOf(c))}
                             className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800"
-                            title="Copy Meet Link"
+                            title="Copy Classroom Link"
                           >
                             <Copy size={12} />
                           </button>
+                          {(c.recordings?.length ?? 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                              <Film size={10} /> {c.recordings.length}
+                            </span>
+                          )}
                         </div>
                       );
                     },
@@ -888,19 +1123,19 @@ export default function OnlineClasses() {
                       const url = meetUrlOf(c);
                       return (
                         <div className="flex items-center justify-end gap-1">
-                          {!closed && url && (
-                            <a href={url} target="_blank" rel="noopener noreferrer" className="btn !px-2.5 !py-1 text-xs">
-                              <ExternalLink size={12} /> Join
-                            </a>
+                          {!closed && (
+                            <Link to={`/class/${c._id}`} className="btn !px-2.5 !py-1 text-xs">
+                              <Video size={12} /> Launch
+                            </Link>
                           )}
                           <DropdownMenu
                             actions={[
                               { label: "View Details", onClick: () => setViewClass(c) },
                               { label: "Edit Class", onClick: () => openEditModal(c) },
                               { label: "Manage Students", onClick: () => openEnrollModal(c) },
-                              ...(url ? [{ label: "Copy Meet Link", onClick: () => copyMeetUrl(url) }] : []),
+                              { label: "Copy Class Link", onClick: () => copyMeetUrl(url || lmsClassUrlOf(c)) },
                               { label: "Share Class", onClick: () => shareInviteText(c) },
-                              ...(url && !closed ? [{
+                              ...(!closed ? [{
                                 label: sendingId === c._id ? "Sending…" : "Send Email Invitation",
                                 onClick: () => sendEmailInvites(c),
                               }] : []),
@@ -988,7 +1223,56 @@ export default function OnlineClasses() {
           </div>
         )
       ) : (
-        /* Student-Facing Enrolled Online Classes Interface */
+        /* Student-Facing Enrolled Online Classes & Published Recordings Interface */
+        activeTab === "recordings" ? (
+          !(publishedRecordings.data ?? []).length ? (
+            <EmptyState text="No recorded classes published for your tutor yet" icon={Film} />
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {(publishedRecordings.data ?? []).map((c: any) => {
+                const recs: any[] = c.recordings ?? [];
+                const latest = recs[recs.length - 1];
+                return (
+                  <div key={c._id} className="card flex flex-col justify-between space-y-3">
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="truncate font-semibold text-base text-zinc-900 dark:text-white">{c.title}</h3>
+                          <div className="text-xs text-zinc-500">
+                            {c.subject || "Recorded Lecture"} · {c.collegeId?.name || ""}
+                          </div>
+                        </div>
+                        <StatusBadge label="Recorded" tone="success" />
+                      </div>
+                      {latest?.url && (
+                        <div className="overflow-hidden rounded-xl border border-zinc-200/80 bg-black dark:border-zinc-800">
+                          <video src={latest.url} controls preload="metadata" className="aspect-video w-full" />
+                        </div>
+                      )}
+                      <div className="text-xs text-zinc-500 space-y-0.5">
+                        <div><b>Instructor:</b> {c.instructorName || c.instructor?.name || "Faculty"}</div>
+                        <div><b>Duration:</b> {fmtDurSec(latest?.durationSec)} · <b>Published:</b> {fmtDate(c.publishedAt || latest?.recordedAt)}</div>
+                      </div>
+                    </div>
+                    {latest?.url && (
+                      <button
+                        type="button"
+                        className="btn w-full text-xs"
+                        onClick={() => setWatchRec({
+                          title: c.title,
+                          subtitle: `${c.subject ? `${c.subject} · ` : ""}${c.instructorName || "Instructor"}`,
+                          url: latest.url,
+                        })}
+                      >
+                        <Play size={13} /> Watch Fullscreen Player
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
             {([
@@ -1024,7 +1308,6 @@ export default function OnlineClasses() {
           ) : (
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               {filteredRows.map((c: any) => {
-              const url = meetUrlOf(c);
               const end = c.endTime || new Date(new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000).toISOString();
               return (
                 <div key={c._id} className="card flex flex-col justify-between space-y-3">
@@ -1052,10 +1335,10 @@ export default function OnlineClasses() {
                   </div>
 
                   <div className="flex items-center gap-2 border-t border-zinc-100 pt-2.5 dark:border-zinc-800">
-                    {url && c.status !== "completed" && c.status !== "cancelled" ? (
-                      <a href={url} target="_blank" rel="noopener noreferrer" className="btn flex-1 text-xs">
-                        <Video size={13} /> Join Google Meet
-                      </a>
+                    {c.status !== "completed" && c.status !== "cancelled" ? (
+                      <Link to={`/class/${c._id}`} className="btn flex-1 text-xs">
+                        <Video size={13} /> Join Class in LMS
+                      </Link>
                     ) : (
                       <button type="button" className="btn-ghost flex-1 text-xs" onClick={() => setViewClass(c)}>
                         View Details
@@ -1071,6 +1354,7 @@ export default function OnlineClasses() {
             </div>
           )}
         </div>
+        )
       )}
 
       {/* Create New Class Modal */}
@@ -1090,7 +1374,7 @@ export default function OnlineClasses() {
         <Modal
           onClose={() => setSuccessClass(null)}
           title="Class successfully created"
-          subtitle="Share only the official Google Meet joining link with your students."
+          subtitle="Launch directly inside Smart Campus LMS with auto-recording enabled."
           size="md"
         >
           <div className="space-y-4">
@@ -1109,26 +1393,19 @@ export default function OnlineClasses() {
 
             <div className="space-y-1.5">
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                Google Meet Joining Link
+                LMS Live Classroom Link
               </label>
-              <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-                <a
-                  href={meetUrlOf(successClass)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block truncate font-mono text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-                >
-                  {meetUrlOf(successClass)}
-                </a>
+              <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-xs text-indigo-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-indigo-400 truncate">
+                {lmsClassUrlOf(successClass)}
               </div>
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2">
-              <button type="button" className="btn text-xs" onClick={() => copyMeetUrl(meetUrlOf(successClass))}>
-                <Copy size={13} /> Copy Meet Link
-              </button>
-              <button type="button" className="btn-ghost text-xs" onClick={() => shareInviteText(successClass)}>
-                <Share2 size={13} /> Share with Students
+              <Link to={`/class/${successClass._id}`} className="btn text-xs">
+                <Video size={13} /> Launch LMS Class
+              </Link>
+              <button type="button" className="btn-ghost text-xs" onClick={() => copyMeetUrl(meetUrlOf(successClass) || lmsClassUrlOf(successClass))}>
+                <Copy size={13} /> Copy Class Link
               </button>
               <button
                 type="button"
@@ -1203,27 +1480,33 @@ export default function OnlineClasses() {
               </div>
             )}
 
-            {meetUrlOf(viewClass) && (
-              <div className="space-y-2 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
-                <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">Google Meet Joining Link</div>
-                <div className="truncate font-mono text-xs text-zinc-800 dark:text-zinc-200">{meetUrlOf(viewClass)}</div>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {viewClass.status !== "cancelled" && viewClass.status !== "completed" && (
-                    <a href={meetUrlOf(viewClass)} target="_blank" rel="noopener noreferrer" className="btn !py-1.5 text-xs">
-                      <ExternalLink size={12} /> Join Google Meet
-                    </a>
-                  )}
-                  <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => copyMeetUrl(meetUrlOf(viewClass))}>
-                    <Copy size={12} /> Copy Meet Link
+            <div className="space-y-2 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+              <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">LMS Live Classroom &amp; Links</div>
+              <div className="truncate font-mono text-xs text-zinc-800 dark:text-zinc-200">{lmsClassUrlOf(viewClass)}</div>
+              {meetUrlOf(viewClass) && (
+                <div className="truncate font-mono text-[11px] text-zinc-500">Google Meet: {meetUrlOf(viewClass)}</div>
+              )}
+              <div className="flex flex-wrap gap-2 pt-1">
+                {viewClass.status !== "cancelled" && viewClass.status !== "completed" && (
+                  <Link to={`/class/${viewClass._id}`} className="btn !py-1.5 text-xs">
+                    <Video size={12} /> {staff ? "Launch Class in LMS" : "Join Class in LMS"}
+                  </Link>
+                )}
+                {meetUrlOf(viewClass) && viewClass.status !== "cancelled" && viewClass.status !== "completed" && (
+                  <a href={meetUrlOf(viewClass)} target="_blank" rel="noopener noreferrer" className="btn-ghost !py-1.5 text-xs">
+                    <ExternalLink size={12} /> Google Meet
+                  </a>
+                )}
+                <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => copyMeetUrl(meetUrlOf(viewClass) || lmsClassUrlOf(viewClass))}>
+                  <Copy size={12} /> Copy Link
+                </button>
+                {staff && (
+                  <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => sendEmailInvites(viewClass)}>
+                    <Mail size={12} /> Send Email Invitation
                   </button>
-                  {staff && (
-                    <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => sendEmailInvites(viewClass)}>
-                      <Mail size={12} /> Send Email Invitation
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
-            )}
+            </div>
 
             {staff && (
               <div className="space-y-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
@@ -1390,6 +1673,14 @@ export default function OnlineClasses() {
                 </button>
               </div>
             )}
+          </div>
+        </Modal>
+      )}
+      {/* Watch Recording Fullscreen Modal */}
+      {watchRec && (
+        <Modal onClose={() => setWatchRec(null)} title={watchRec.title} subtitle={watchRec.subtitle} size="xl">
+          <div className="overflow-hidden rounded-xl border border-zinc-200/80 bg-black dark:border-zinc-800">
+            <video src={watchRec.url} controls autoPlay className="max-h-[70vh] w-full" />
           </div>
         </Modal>
       )}

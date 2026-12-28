@@ -3,6 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import express, { Router } from "express";
+import mongoose from "mongoose";
 import { z } from "zod";
 import { env } from "../env.js";
 import { ApiError, ah, audit, authenticate, ok, staff, validate } from "../lib/http.js";
@@ -21,6 +22,10 @@ const r = Router();
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 const RECORDINGS_DIR = path.resolve(process.cwd(), "uploads", "class-recordings");
 const firstClientOrigin = () => env.CLIENT_ORIGIN.split(",").map(s => s.trim().replace(/\/$/, "")).find(Boolean) || "";
+const recordingBucket = () => {
+  if (!mongoose.connection.db) throw new ApiError(503, "DB_UNAVAILABLE", "Database connection unavailable");
+  return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "classRecordings" });
+};
 
 r.use(authenticate);
 
@@ -676,10 +681,18 @@ r.post("/:id/recording", requireRole(...staff), express.raw({ type: () => true, 
     key = `class-recordings/${String(existing!.collegeId)}/${crypto.randomUUID()}-${cleanName.replace(/\s+/g, "_")}`;
     await putObject(key, buf, contentType);
   } else {
-    await fs.mkdir(RECORDINGS_DIR, { recursive: true });
-    const stored = `${crypto.randomUUID()}-${cleanName.replace(/\s+/g, "_")}`;
-    await fs.writeFile(path.join(RECORDINGS_DIR, stored), buf);
-    key = `local:${stored}`;
+    const bucket = recordingBucket();
+    const storedName = `${crypto.randomUUID()}-${cleanName.replace(/\s+/g, "_")}`;
+    const gridId = await new Promise<mongoose.Types.ObjectId>((resolve, reject) => {
+      const up = bucket.openUploadStream(storedName, {
+        contentType,
+        metadata: { classId: String(existing!._id), collegeId: String(existing!.collegeId), originalName: cleanName },
+      });
+      up.on("finish", () => resolve(up.id as mongoose.Types.ObjectId));
+      up.on("error", reject);
+      up.end(buf);
+    });
+    key = `gridfs:${String(gridId)}`;
   }
 
   const recId = oid(crypto.randomBytes(12).toString("hex"));
@@ -744,6 +757,40 @@ r.get("/:id/recording/:recId", ah(async (req, res) => {
 
   const rec = (oc.recordings ?? []).find((x: any) => String(x._id) === req.params.recId) ?? (oc.recordings ?? [])[0];
   if (!rec || !rec.key) throw new ApiError(404, "NOT_FOUND", "Recording not found");
+
+  if (rec.key.startsWith("gridfs:")) {
+    const rawId = rec.key.slice(7);
+    if (!mongoose.isValidObjectId(rawId)) throw new ApiError(404, "NOT_FOUND", "Recording not found");
+    const fid = new mongoose.Types.ObjectId(rawId);
+    const bucket = recordingBucket();
+    const files = await bucket.find({ _id: fid }).limit(1).toArray();
+    if (!files.length) throw new ApiError(404, "NOT_FOUND", "Recording file missing");
+    const fileDoc = files[0];
+    const mime = fileDoc.contentType || (String(fileDoc.filename).endsWith(".mp4") ? "video/mp4" : "video/webm");
+    const total = fileDoc.length;
+    const range = req.headers.range;
+    if (range) {
+      const parts = range.replace(/bytes=/, "").split("-");
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        "Content-Range": `bytes ${start}-${end}/${total}`,
+        "Accept-Ranges": "bytes",
+        "Content-Length": chunkSize,
+        "Content-Type": mime,
+      });
+      bucket.openDownloadStream(fid, { start, end: end + 1 }).pipe(res);
+    } else {
+      res.writeHead(200, {
+        "Content-Length": total,
+        "Content-Type": mime,
+        "Accept-Ranges": "bytes",
+      });
+      bucket.openDownloadStream(fid).pipe(res);
+    }
+    return;
+  }
 
   if (!rec.key.startsWith("local:")) {
     const signed = await downloadUrl(String(rec.key), 3600);
@@ -888,7 +935,12 @@ r.delete("/:id/recording/:recId", requireRole(...staff), ah(async (req, res) => 
   )
     .populate("collegeId", "name code")
     .populate("publishedCollegeIds", "name code");
-  if (rec?.key?.startsWith("local:")) {
+  if (rec?.key?.startsWith("gridfs:")) {
+    const rawId = rec.key.slice(7);
+    if (mongoose.isValidObjectId(rawId)) {
+      await recordingBucket().delete(new mongoose.Types.ObjectId(rawId)).catch(() => {});
+    }
+  } else if (rec?.key?.startsWith("local:")) {
     await fs.unlink(path.join(RECORDINGS_DIR, path.basename(rec.key.slice(6)))).catch(() => {});
   }
   if (!updated?.recordings?.length && updated?.recordingPublished) {

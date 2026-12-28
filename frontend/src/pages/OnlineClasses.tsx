@@ -4,9 +4,9 @@ import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertCircle, Calendar as CalendarIcon, CheckCircle2, ChevronLeft, ChevronRight,
   Clock, Copy, Edit3, ExternalLink, Film, Globe2, List, Mail, MonitorPlay,
-  Play, Plus, Radio, Share2, ShieldAlert, Trash2, Users, Video,
+  Play, Plus, Radio, Share2, ShieldAlert, Trash2, Upload, Users, Video,
 } from "lucide-react";
-import { get, send } from "../lib/api";
+import { get, send, uploadRaw } from "../lib/api";
 import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
 import {
   DataTable, DropdownMenu, EmptyState, FormInput, Modal,
@@ -153,6 +153,7 @@ export default function OnlineClasses() {
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [targetMap, setTargetMap] = useState<Record<string, string[]>>({});
   const [pubBusyId, setPubBusyId] = useState<string | null>(null);
+  const [uploadingForId, setUploadingForId] = useState<string | null>(null);
   const [publishModalClass, setPublishModalClass] = useState<any>(null);
   const [publishUsersSelection, setPublishUsersSelection] = useState<string[]>([]);
   const [watchRec, setWatchRec] = useState<{ title: string; subtitle?: string; url: string } | null>(null);
@@ -264,6 +265,21 @@ export default function OnlineClasses() {
       qc.invalidateQueries({ queryKey: ["online-classes-published-recordings"] });
     } catch (e: any) {
       toast.error("Delete failed", e?.message || "Could not delete recording");
+    }
+  };
+
+  const uploadRecordingFile = async (c: any, file: File) => {
+    if (!file || uploadingForId) return;
+    setUploadingForId(c._id);
+    try {
+      await uploadRaw(`/online-classes/${c._id}/recording?filename=${encodeURIComponent(file.name)}`, file);
+      toast.success("Recording uploaded", `"${c.title}" is now ready to publish.`);
+      qc.invalidateQueries({ queryKey: ["online-classes-recordings"] });
+      qc.invalidateQueries({ queryKey: ["online-classes"] });
+    } catch (e: any) {
+      toast.error("Upload failed", e?.message || "Could not upload class recording");
+    } finally {
+      setUploadingForId(null);
     }
   };
 
@@ -931,6 +947,61 @@ export default function OnlineClasses() {
                 })}
               </div>
             )}
+
+            {/* Also show existing non-cancelled classes that do not yet have a recording so staff can launch or upload one */}
+            {(() => {
+              const recordedIds = new Set((staffRecordings.data ?? []).map((x: any) => String(x._id)));
+              const unrecorded = rows.filter(r => !recordedIds.has(String(r._id)) && r.status !== "cancelled");
+              if (!unrecorded.length) return null;
+              return (
+                <div className="rounded-xl border border-zinc-200/80 bg-white p-4 space-y-3 dark:border-zinc-800 dark:bg-[#111114]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">Classes Awaiting Recording ({unrecorded.length})</h3>
+                      <p className="text-xs text-zinc-500">Launch a class in the LMS to auto-record, or upload a recorded video file directly to publish it.</p>
+                    </div>
+                  </div>
+                  <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                    {unrecorded.map((c: any) => (
+                      <div key={c._id} className="rounded-xl border border-zinc-200/70 bg-zinc-50/70 p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-900/40">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-sm text-zinc-900 dark:text-white">{c.title}</div>
+                            <div className="truncate text-[11px] text-zinc-500">
+                              {c.subject ? `${c.subject} · ` : ""}{c.instructorName || "Instructor"} · {c.collegeId?.name || ""}
+                            </div>
+                          </div>
+                          <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          Scheduled: {fmtDate(c.scheduledAt)} · {fmtTime(c.scheduledAt)}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <Link to={`/class/${c._id}`} className="btn flex-1 justify-center !py-1.5 text-xs">
+                            <Video size={13} /> Launch & Record
+                          </Link>
+                          <label className="btn-ghost cursor-pointer !py-1.5 text-xs">
+                            <Upload size={13} />
+                            {uploadingForId === c._id ? "Uploading…" : "Upload"}
+                            <input
+                              type="file"
+                              accept="video/webm,video/mp4,video/*"
+                              className="hidden"
+                              disabled={!!uploadingForId}
+                              onChange={e => {
+                                const file = e.target.files?.[0];
+                                if (file) void uploadRecordingFile(c, file);
+                                e.target.value = "";
+                              }}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         ) : activeTab === "create" ? (
           <div className="mx-auto max-w-3xl card">

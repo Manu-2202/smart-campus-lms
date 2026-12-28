@@ -142,7 +142,7 @@ export default function LiveClassRoom() {
     recorderRef.current = null;
     setRecordingActive(false);
 
-    const blob = await new Promise<Blob>(resolve => {
+    const blob = await new Promise<Blob>(async resolve => {
       if (rec.state === "inactive") {
         resolve(new Blob(recChunksRef.current, { type: "video/webm" }));
         return;
@@ -152,7 +152,11 @@ export default function LiveClassRoom() {
       };
       try {
         try { rec.requestData(); } catch { /* ignore */ }
-        rec.stop();
+        if (recChunksRef.current.length === 0) {
+          await new Promise(r => setTimeout(r, 250));
+        }
+        if (String(rec.state) !== "inactive") rec.stop();
+        else resolve(new Blob(recChunksRef.current, { type: "video/webm" }));
       } catch {
         resolve(new Blob(recChunksRef.current, { type: "video/webm" }));
       }
@@ -334,7 +338,7 @@ export default function LiveClassRoom() {
       mr.ondataavailable = ev => {
         if (ev.data && ev.data.size > 0) recChunksRef.current.push(ev.data);
       };
-      mr.start(1500);
+      mr.start(1000);
       recorderRef.current = mr;
       recStartTsRef.current = Date.now();
       setRecordingActive(true);

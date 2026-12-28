@@ -216,15 +216,32 @@ export function initSockets(server: http.Server) {
           return cb?.({ ok: false });
         }
         const room = `class:${classId}`;
+        // Replace any stale/duplicate socket for the same user account in this room
+        for (const sid of [...(io?.sockets.adapter.rooms.get(room) ?? [])]) {
+          if (sid === s.id) continue;
+          const sock = io?.sockets.sockets.get(sid);
+          const pu = (sock?.data as any)?.user;
+          if (sock && pu && String(pu.id) === String(u.id)) {
+            sock.leave(room);
+            io?.to(room).emit("class:peer-left", { socketId: sid });
+          }
+        }
         s.join(room);
-        const peers: { socketId: string; userId: string; name: string; role: string }[] = [];
+        if (!(s.data as any).classMedia) (s.data as any).classMedia = { mic: true, cam: true, hand: false };
+        const seenUserIds = new Set<string>([String(u.id)]);
+        const peers: { socketId: string; userId: string; name: string; role: string; mic: boolean; cam: boolean; hand: boolean }[] = [];
         for (const sid of io?.sockets.adapter.rooms.get(room) ?? []) {
           if (sid === s.id) continue;
           const sock = io?.sockets.sockets.get(sid);
           const pu = (sock?.data as any)?.user;
-          if (pu) peers.push({ socketId: sid, userId: pu.id, name: pu.name, role: pu.role });
+          if (pu && !seenUserIds.has(String(pu.id))) {
+            seenUserIds.add(String(pu.id));
+            const m = (sock?.data as any)?.classMedia ?? { mic: true, cam: true, hand: false };
+            peers.push({ socketId: sid, userId: pu.id, name: pu.name, role: pu.role, mic: !!m.mic, cam: !!m.cam, hand: !!m.hand });
+          }
         }
-        s.to(room).emit("class:peer-joined", { socketId: s.id, userId: u.id, name: u.name, role: u.role });
+        const curM = (s.data as any).classMedia;
+        s.to(room).emit("class:peer-joined", { socketId: s.id, userId: u.id, name: u.name, role: u.role, mic: !!curM.mic, cam: !!curM.cam, hand: !!curM.hand });
         cb?.({ ok: true, peers });
       } catch {
         cb?.({ ok: false });
@@ -246,9 +263,11 @@ export function initSockets(server: http.Server) {
       if (d?.to) io?.to(d.to).emit("class:ice", { from: s.id, candidate: d.candidate });
     });
     s.on("class:media-state", (d: { classId: string; mic: boolean; cam: boolean }) => {
+      (s.data as any).classMedia = { ...((s.data as any).classMedia ?? {}), mic: !!d.mic, cam: !!d.cam };
       if (d?.classId) s.to(`class:${d.classId}`).emit("class:media-state", { socketId: s.id, mic: !!d.mic, cam: !!d.cam });
     });
     s.on("class:hand", (d: { classId: string; raised: boolean }) => {
+      (s.data as any).classMedia = { ...((s.data as any).classMedia ?? {}), hand: !!d.raised };
       if (d?.classId) io?.to(`class:${d.classId}`).emit("class:hand", { socketId: s.id, raised: !!d.raised });
     });
     s.on("class:end", async (classId: string) => {

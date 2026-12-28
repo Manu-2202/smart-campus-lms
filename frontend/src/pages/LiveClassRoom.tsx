@@ -96,6 +96,7 @@ export default function LiveClassRoom() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const pcsRef = useRef<Record<string, RTCPeerConnection>>({});
+  const joiningRef = useRef(false);
 
   // Auto-recording compositor refs (staff/instructor lecture capture)
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -321,9 +322,43 @@ export default function LiveClassRoom() {
     }
   };
 
+  const upsertPeer = (socketId: string, patch: Partial<PeerTile> & { userId?: string }) => {
+    if (patch.userId && me?._id && String(patch.userId) === String(me._id)) return;
+    setPeers(prev => {
+      const next: Record<string, PeerTile> = {};
+      for (const [sid, tile] of Object.entries(prev)) {
+        // Drop older duplicate socket tiles belonging to the same user
+        if (sid !== socketId && patch.userId && String(tile.userId) === String(patch.userId)) continue;
+        if (me?._id && String(tile.userId) === String(me._id)) continue;
+        next[sid] = tile;
+      }
+      const existing = next[socketId];
+      next[socketId] = {
+        socketId,
+        userId: patch.userId ?? existing?.userId ?? "",
+        name: patch.name ?? existing?.name ?? "Participant",
+        role: patch.role ?? existing?.role ?? "student",
+        stream: patch.stream ?? existing?.stream,
+        mic: patch.mic ?? existing?.mic ?? true,
+        cam: patch.cam ?? existing?.cam ?? true,
+        hand: patch.hand ?? existing?.hand ?? false,
+      };
+      return next;
+    });
+  };
+
   const joinClass = async () => {
+    if (joiningRef.current || joined) return;
+    joiningRef.current = true;
     setErr("");
     try {
+      // Tear down any previous stale socket/peer connections before opening a fresh room session
+      Object.values(pcsRef.current).forEach(pc => { try { pc.close(); } catch { /* ignore */ } });
+      pcsRef.current = {};
+      try { socketRef.current?.disconnect(); } catch { /* ignore */ }
+      socketRef.current = null;
+      setPeers({});
+
       let stream: MediaStream | null = null;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
@@ -339,13 +374,16 @@ export default function LiveClassRoom() {
       }
 
       localStreamRef.current = stream;
-      setCamOn(!!stream?.getVideoTracks().some(t => t.enabled));
-      setMicOn(!!stream?.getAudioTracks().some(t => t.enabled));
+      const curCam = !!stream?.getVideoTracks().some(t => t.enabled);
+      const curMic = !!stream?.getAudioTracks().some(t => t.enabled);
+      setCamOn(curCam);
+      setMicOn(curMic);
 
       const socket = io({ withCredentials: true });
       socketRef.current = socket;
 
       const ensurePc = (peerSocketId: string, meta?: { userId?: string; name?: string; role?: string }) => {
+        if (meta?.userId && me?._id && String(meta.userId) === String(me._id)) return null;
         if (pcsRef.current[peerSocketId]) return pcsRef.current[peerSocketId];
         const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
         pcsRef.current[peerSocketId] = pc;
@@ -360,19 +398,12 @@ export default function LiveClassRoom() {
           if (localStreamRef.current) pc.addTrack(t, localStreamRef.current);
         });
         pc.ontrack = ev => {
-          setPeers(prev => ({
-            ...prev,
-            [peerSocketId]: {
-              socketId: peerSocketId,
-              userId: meta?.userId ?? prev[peerSocketId]?.userId ?? "",
-              name: meta?.name ?? prev[peerSocketId]?.name ?? "Participant",
-              role: meta?.role ?? prev[peerSocketId]?.role ?? "student",
-              stream: ev.streams[0],
-              mic: prev[peerSocketId]?.mic ?? true,
-              cam: prev[peerSocketId]?.cam ?? true,
-              hand: prev[peerSocketId]?.hand ?? false,
-            },
-          }));
+          upsertPeer(peerSocketId, {
+            userId: meta?.userId,
+            name: meta?.name,
+            role: meta?.role,
+            stream: ev.streams[0],
+          });
         };
         pc.onicecandidate = ev => {
           if (ev.candidate) socket.emit("class:ice", { to: peerSocketId, candidate: ev.candidate });
@@ -384,19 +415,20 @@ export default function LiveClassRoom() {
         socket.emit("class:join", classId, async (res: any) => {
           if (!res?.ok) {
             setErr("Unable to join this classroom.");
+            joiningRef.current = false;
             return;
           }
           setJoined(true);
+          socket.emit("class:media-state", { classId, mic: curMic, cam: curCam });
           if (staff) {
             send(`/online-classes/${classId}`, { status: "live" }, "PATCH").catch(() => {});
             startAutoRecording(cls);
           }
           for (const p of (res.peers ?? []) as any[]) {
-            setPeers(prev => ({
-              ...prev,
-              [p.socketId]: { socketId: p.socketId, userId: p.userId, name: p.name, role: p.role, mic: true, cam: true },
-            }));
+            if (me?._id && String(p.userId) === String(me._id)) continue;
+            upsertPeer(p.socketId, { userId: p.userId, name: p.name, role: p.role, mic: p.mic ?? true, cam: p.cam ?? true, hand: !!p.hand });
             const pc = ensurePc(p.socketId, p);
+            if (!pc) continue;
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             socket.emit("class:offer", { to: p.socketId, sdp: offer, classId });
@@ -405,15 +437,13 @@ export default function LiveClassRoom() {
       });
 
       socket.on("class:peer-joined", (p: any) => {
-        setPeers(prev => ({
-          ...prev,
-          [p.socketId]: { socketId: p.socketId, userId: p.userId, name: p.name, role: p.role, mic: true, cam: true },
-        }));
+        upsertPeer(p.socketId, { userId: p.userId, name: p.name, role: p.role, mic: p.mic ?? true, cam: p.cam ?? true, hand: !!p.hand });
       });
 
       socket.on("class:offer", async (msg: any) => {
         try {
           const pc = ensurePc(msg.from, msg);
+          if (!pc) return;
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
@@ -461,8 +491,9 @@ export default function LiveClassRoom() {
         });
       });
 
-      socket.on("class:chat", (m: any) => setMessages(prev => [...prev, m]));
+      socket.on("class:chat", (m: any) => setMessages(prev => (prev.some(x => x.id === m.id) ? prev : [...prev, m])));
     } catch (e: any) {
+      joiningRef.current = false;
       setErr(e?.message || "Could not connect to live classroom.");
     }
   };

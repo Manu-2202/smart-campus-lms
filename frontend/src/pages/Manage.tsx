@@ -120,6 +120,7 @@ function ExamWizardSection({
   const [extracting, setExtracting] = useState(false);
   const [extractedMeta, setExtractedMeta] = useState<{ fileName: string; fileType: string } | null>(null);
   const [extractedQs, setExtractedQs] = useState<any[]>([]);
+  const [extractError, setExtractError] = useState("");
   const [savingBulk, setSavingBulk] = useState(false);
   const qFileRef = useRef<HTMLInputElement>(null);
   const [f, setF] = useState<any>(blank);
@@ -196,24 +197,32 @@ function ExamWizardSection({
     setNewAddedIds([]);
     setExtractedQs([]);
     setExtractedMeta(null);
+    setExtractError("");
     setStep(1);
   };
 
   const handleQuestionFileUpload = async (file?: File) => {
     if (!file) return;
     setExtracting(true);
+    setExtractError("");
     try {
       const res = await uploadRaw(`/examinations/extract-questions?filename=${encodeURIComponent(file.name)}`, file);
       const list = Array.isArray(res?.questions) ? res.questions : [];
+      if (!list.length) {
+        setExtractedQs([]);
+        setExtractedMeta(null);
+        setExtractError(`Invalid document: "${file.name}" does not match valid question format.`);
+        toast.error("Invalid document", `No matching questions found in "${file.name}".`);
+        return;
+      }
       setExtractedMeta({ fileName: res?.fileName || file.name, fileType: res?.fileType || "File" });
       setExtractedQs(list);
-      if (!list.length) {
-        toast.warning("No questions detected", `Could not find formatted questions in "${file.name}". Ensure questions are numbered (1., Q1.) or structured in columns.`);
-      } else {
-        toast.success("Questions extracted", `Found ${list.length} question(s) from ${file.name}. Review and click "Add to Exam".`);
-      }
-    } catch (err: any) {
-      toast.error("Extraction failed", err?.message || "Could not read uploaded file");
+      toast.success("Questions extracted", `Found ${list.length} question(s) from ${file.name}. Review and click "Add to Exam".`);
+    } catch {
+      setExtractedQs([]);
+      setExtractedMeta(null);
+      setExtractError(`Invalid document: "${file.name}" does not contain valid extractable questions.`);
+      toast.error("Invalid document", `Attached file "${file.name}" is not a valid question document.`);
     } finally {
       setExtracting(false);
     }
@@ -605,6 +614,16 @@ function ExamWizardSection({
                 </button>
               </div>
             </div>
+
+            {extractError && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/90 px-4 py-3 text-sm font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle size={16} className="shrink-0" />
+                  <span>{extractError}</span>
+                </div>
+                <button type="button" className="text-xs underline" onClick={() => setExtractError("")}>Dismiss</button>
+              </div>
+            )}
 
             {/* Extracted Questions Review Panel */}
             {extractedQs.length > 0 && (

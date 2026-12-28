@@ -59,16 +59,24 @@ r.post("/questions", requireRole(...staff), validate(qSchema), ah(async (req, re
 
 r.post("/extract-questions", requireRole(...staff), express.raw({ type: "*/*", limit: "25mb" }), ah(async (req, res) => {
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-  if (!buf.length) throw new ApiError(400, "EMPTY_FILE", "Uploaded file is empty");
+  if (!buf.length) throw new ApiError(400, "INVALID_DOCUMENT", "Invalid document");
   const fileName = path.basename(String(req.query.filename || "questions.txt"));
-  const extracted = await extractQuestionsFromBuffer(buf, fileName);
-  ok(res, {
-    fileName,
-    fileType: extracted.fileType,
-    rawTextLength: extracted.rawTextLength,
-    extractedCount: extracted.questions.length,
-    questions: extracted.questions,
-  });
+  try {
+    const extracted = await extractQuestionsFromBuffer(buf, fileName);
+    if (!extracted.questions.length) {
+      throw new ApiError(400, "INVALID_DOCUMENT", "Invalid document");
+    }
+    ok(res, {
+      fileName,
+      fileType: extracted.fileType,
+      rawTextLength: extracted.rawTextLength,
+      extractedCount: extracted.questions.length,
+      questions: extracted.questions,
+    });
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(400, "INVALID_DOCUMENT", "Invalid document");
+  }
 }));
 
 r.post("/questions/bulk", requireRole(...staff), validate(z.object({

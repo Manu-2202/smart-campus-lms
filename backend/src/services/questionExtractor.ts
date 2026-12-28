@@ -306,6 +306,14 @@ function applyAnswerToken(options: ExtractedOption[], ansRaw: string): boolean {
   return matchedAny;
 }
 
+const UNSUPPORTED_BINARY_EXTS = new Set([
+  ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico", ".tiff",
+  ".mp3", ".wav", ".ogg", ".flac", ".aac", ".mp4", ".webm", ".avi", ".mov", ".mkv",
+  ".zip", ".rar", ".7z", ".tar", ".gz", ".exe", ".dll", ".so", ".bin", ".apk", ".iso",
+]);
+
+const QUESTION_CUE_RX = /(\?|_____|\b(what|which|who|whom|whose|when|where|why|how|explain|describe|define|calculate|compute|find|solve|prove|write|implement|differentiate|compare|list|state|derive|evaluate|convert|design|analyze)\b)/i;
+
 export function parseQuestionsFromText(rawText: string): ExtractedQuestion[] {
   const normalized = rawText
     .replace(/\u0000/g, "")
@@ -334,7 +342,8 @@ export function parseQuestionsFromText(rawText: string): ExtractedQuestion[] {
   // Group lines into question blocks
   const qStartRx = /^(?:(?:Question|Ques|Q)\.?\s*(\d+)|(\d+))\s*[.):\-–]\s+(.+)$/i;
   const qHeaderOnlyRx = /^(?:Question|Ques|Q)\.?\s*(\d+)\s*[:.)\-–]?\s*$/i;
-  const blocks: { num?: string; lines: string[] }[] = [];
+  const qExplicitPrefixRx = /^(?:Question|Ques|Q)\.?\s*\d+/i;
+  const blocks: { num?: string; explicitPrefix?: boolean; lines: string[] }[] = [];
 
   for (let i = 0; i < mainLines.length; i++) {
     const line = mainLines[i];
@@ -342,12 +351,12 @@ export function parseQuestionsFromText(rawText: string): ExtractedQuestion[] {
     if (m1) {
       const qNum = m1[1] || m1[2];
       const qBody = m1[3].trim();
-      blocks.push({ num: qNum, lines: [qBody] });
+      blocks.push({ num: qNum, explicitPrefix: qExplicitPrefixRx.test(line), lines: [qBody] });
       continue;
     }
     const m2 = line.match(qHeaderOnlyRx);
     if (m2) {
-      blocks.push({ num: m2[1], lines: [] });
+      blocks.push({ num: m2[1], explicitPrefix: true, lines: [] });
       continue;
     }
     if (blocks.length > 0) {
@@ -359,7 +368,7 @@ export function parseQuestionsFromText(rawText: string): ExtractedQuestion[] {
   if (!blocks.length) {
     const paras = normalized.split(/\n\s*\n+/).map(p => p.split("\n").map(x => x.trim()).filter(Boolean)).filter(p => p.length > 0);
     for (let i = 0; i < paras.length; i++) {
-      blocks.push({ num: String(i + 1), lines: paras[i] });
+      blocks.push({ num: String(i + 1), explicitPrefix: false, lines: paras[i] });
     }
   }
 
@@ -377,6 +386,7 @@ export function parseQuestionsFromText(rawText: string): ExtractedQuestion[] {
     let ansText = "";
     let explicitType: ExtractedQuestion["type"] | undefined;
     let marks = 1;
+    let hasExplicitMarks = false;
     let difficulty: "easy" | "medium" | "hard" = "medium";
     let topic: string | undefined;
     let codingInput: string | undefined;
@@ -390,7 +400,7 @@ export function parseQuestionsFromText(rawText: string): ExtractedQuestion[] {
       const mm = line.match(marksTagRx);
       if (mm) {
         const parsedM = Number(mm[1] || mm[2] || mm[3]);
-        if (Number.isFinite(parsedM) && parsedM > 0) marks = parsedM;
+        if (Number.isFinite(parsedM) && parsedM > 0) { marks = parsedM; hasExplicitMarks = true; }
         line = line.replace(marksTagRx, "").trim();
         if (!line) continue;
       }
@@ -533,6 +543,15 @@ export function parseQuestionsFromText(rawText: string): ExtractedQuestion[] {
       difficulty,
       topic,
     });
+    // Ensure a fallback descriptive block actually matches a question signal rather than arbitrary prose
+    const last = results[results.length - 1];
+    const hasQuestionSignal = !!(
+      blk.explicitPrefix ||
+      explicitType ||
+      hasExplicitMarks ||
+      QUESTION_CUE_RX.test(text)
+    );
+    if (!hasQuestionSignal) results.pop();
   }
 
   return results;
@@ -544,18 +563,32 @@ export async function extractQuestionsFromBuffer(buf: Buffer, filename: string):
   questions: ExtractedQuestion[];
 }> {
   const ext = path.extname(filename || "").toLowerCase();
+  if (UNSUPPORTED_BINARY_EXTS.has(ext)) {
+    throw new Error("Invalid document");
+  }
 
   // 1. JSON array / { questions: [...] }
   if (ext === ".json") {
-    const parsed = JSON.parse(buf.toString("utf8"));
+    let parsed: any;
+    try {
+      parsed = JSON.parse(buf.toString("utf8"));
+    } catch {
+      throw new Error("Invalid document");
+    }
     const list: any[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.questions) ? parsed.questions : [];
     const questions = list.map(normalizeStructuredRecord).filter(Boolean) as ExtractedQuestion[];
+    if (!questions.length) throw new Error("Invalid document");
     return { fileType: "JSON", rawTextLength: buf.length, questions };
   }
 
   // 2. Spreadsheets (.xlsx, .xls, .csv, .ods)
   if ([".xlsx", ".xls", ".csv", ".ods"].includes(ext)) {
-    const wb = XLSX.read(buf, { type: "buffer" });
+    let wb: XLSX.WorkBook;
+    try {
+      wb = XLSX.read(buf, { type: "buffer" });
+    } catch {
+      throw new Error("Invalid document");
+    }
     const structured: ExtractedQuestion[] = [];
     const textChunks: string[] = [];
 
@@ -574,7 +607,9 @@ export async function extractQuestionsFromBuffer(buf: Buffer, filename: string):
       return { fileType: ext.replace(".", "").toUpperCase(), rawTextLength: textChunks.join("\n").length, questions: structured };
     }
     const rawText = textChunks.join("\n");
-    return { fileType: ext.replace(".", "").toUpperCase(), rawTextLength: rawText.length, questions: parseQuestionsFromText(rawText) };
+    const questions = parseQuestionsFromText(rawText);
+    if (!questions.length) throw new Error("Invalid document");
+    return { fileType: ext.replace(".", "").toUpperCase(), rawTextLength: rawText.length, questions };
   }
 
   // 3. PDF
@@ -583,7 +618,11 @@ export async function extractQuestionsFromBuffer(buf: Buffer, filename: string):
     try {
       const result = await parser.getText();
       const rawText = result?.text ?? "";
-      return { fileType: "PDF", rawTextLength: rawText.length, questions: parseQuestionsFromText(rawText) };
+      const questions = parseQuestionsFromText(rawText);
+      if (!questions.length) throw new Error("Invalid document");
+      return { fileType: "PDF", rawTextLength: rawText.length, questions };
+    } catch {
+      throw new Error("Invalid document");
     } finally {
       await parser.destroy().catch(() => {});
     }
@@ -591,30 +630,51 @@ export async function extractQuestionsFromBuffer(buf: Buffer, filename: string):
 
   // 4. Word .docx
   if (ext === ".docx") {
-    const res = await mammoth.extractRawText({ buffer: buf });
-    const rawText = res.value ?? "";
-    return { fileType: "Word (.docx)", rawTextLength: rawText.length, questions: parseQuestionsFromText(rawText) };
+    try {
+      const res = await mammoth.extractRawText({ buffer: buf });
+      const rawText = res.value ?? "";
+      const questions = parseQuestionsFromText(rawText);
+      if (!questions.length) throw new Error("Invalid document");
+      return { fileType: "Word (.docx)", rawTextLength: rawText.length, questions };
+    } catch {
+      throw new Error("Invalid document");
+    }
   }
 
   // 5. Legacy Word .doc
   if (ext === ".doc") {
     const rawText = extractPrintableDocText(buf);
-    return { fileType: "Word (.doc)", rawTextLength: rawText.length, questions: parseQuestionsFromText(rawText) };
+    const questions = parseQuestionsFromText(rawText);
+    if (!questions.length) throw new Error("Invalid document");
+    return { fileType: "Word (.doc)", rawTextLength: rawText.length, questions };
   }
 
   // 6. RTF
   if (ext === ".rtf") {
     const rawText = stripRtf(buf.toString("utf8"));
-    return { fileType: "RTF", rawTextLength: rawText.length, questions: parseQuestionsFromText(rawText) };
+    const questions = parseQuestionsFromText(rawText);
+    if (!questions.length) throw new Error("Invalid document");
+    return { fileType: "RTF", rawTextLength: rawText.length, questions };
   }
 
   // 7. HTML / XML
   if ([".html", ".htm", ".xml"].includes(ext)) {
     const rawText = stripMarkup(buf.toString("utf8"));
-    return { fileType: ext.replace(".", "").toUpperCase(), rawTextLength: rawText.length, questions: parseQuestionsFromText(rawText) };
+    const questions = parseQuestionsFromText(rawText);
+    if (!questions.length) throw new Error("Invalid document");
+    return { fileType: ext.replace(".", "").toUpperCase(), rawTextLength: rawText.length, questions };
   }
 
-  // 8. Any text / markdown / unknown document fallback
+  // 8. Any text / markdown / unknown document fallback (reject binary files)
+  const sample = buf.subarray(0, Math.min(buf.length, 4096));
+  let nonTextBytes = 0;
+  for (const b of sample) {
+    if (b === 0 || (b < 32 && b !== 9 && b !== 10 && b !== 13)) nonTextBytes += 1;
+  }
+  if (sample.length > 0 && nonTextBytes / sample.length > 0.15) {
+    throw new Error("Invalid document");
+  }
+
   const utf8 = buf.toString("utf8");
   const clean = utf8.trimStart().startsWith("{\\rtf")
     ? stripRtf(utf8)
@@ -622,9 +682,11 @@ export async function extractQuestionsFromBuffer(buf: Buffer, filename: string):
       ? stripMarkup(utf8)
       : utf8.replace(/[^\x09\x0A\x0D\x20-\x7E\u00A0-\uFFFF]/g, " ");
 
+  const questions = parseQuestionsFromText(clean);
+  if (!questions.length) throw new Error("Invalid document");
   return {
     fileType: ext ? ext.replace(".", "").toUpperCase() : "TEXT",
     rawTextLength: clean.length,
-    questions: parseQuestionsFromText(clean),
+    questions,
   };
 }

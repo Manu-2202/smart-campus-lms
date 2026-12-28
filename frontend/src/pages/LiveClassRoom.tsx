@@ -173,6 +173,10 @@ export default function LiveClassRoom() {
   const overtimeStageRef = useRef<0 | 1 | 2 | 3>(0);
   const joinedAtRef = useRef<number>(0);
   const savingRecRef = useRef(false);
+  const clsRef = useRef<any>(null);
+  const staffRef = useRef(staff);
+  useEffect(() => { clsRef.current = cls; }, [cls]);
+  useEffect(() => { staffRef.current = staff; }, [staff]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
@@ -237,10 +241,10 @@ export default function LiveClassRoom() {
         : endTs + 10 * 60_000;
       const cutAt = warn2At + 60_000;
 
-      if (now >= cutAt && overtimeStageRef.current < 3) {
+      if (now >= cutAt && overtimeStageRef.current < 3 && !savingRecRef.current) {
         overtimeStageRef.current = 3;
         toast.error("Call ended automatically", "Overtime limit reached after 2nd warning.");
-        void handleLeaveOrEnd(staff);
+        void handleLeaveOrEnd(staffRef.current);
       } else if (now >= warn2At) {
         if (overtimeStageRef.current < 2) {
           overtimeStageRef.current = 2;
@@ -303,12 +307,12 @@ export default function LiveClassRoom() {
     if (!blob || blob.size === 0) {
       savingRecRef.current = false;
       recChunksRef.current = [];
-      if (restartAfter && cls) startAutoRecording(cls);
+      if (restartAfter && clsRef.current) startAutoRecording(clsRef.current);
       return false;
     }
 
     const durationSec = Math.max(1, Math.round((Date.now() - recStartTsRef.current) / 1000));
-    const safeTitle = String(cls?.title || "class-recording").replace(/[^\w.\- ]/g, "_").trim() || "class-recording";
+    const safeTitle = String(clsRef.current?.title || "class-recording").replace(/[^\w.\- ]/g, "_").trim() || "class-recording";
     setSavingRec(true);
     try {
       const file = new File([blob], `${safeTitle}.webm`, { type: "video/webm" });
@@ -329,8 +333,8 @@ export default function LiveClassRoom() {
       savingRecRef.current = false;
       setSavingRec(false);
       recChunksRef.current = [];
-      if (restartAfter && cls && overtimeStageRef.current < 3) {
-        startAutoRecording(cls);
+      if (restartAfter && clsRef.current && overtimeStageRef.current < 3) {
+        startAutoRecording(clsRef.current);
       }
     }
   };
@@ -348,7 +352,7 @@ export default function LiveClassRoom() {
   };
 
   useEffect(() => () => {
-    if (staff && recorderRef.current && recChunksRef.current.length > 0 && !savingRecRef.current) {
+    if (staffRef.current && recorderRef.current && recChunksRef.current.length > 0 && !savingRecRef.current) {
       void stopRecorderAndUpload(false);
     } else if (recorderRef.current && recorderRef.current.state !== "inactive") {
       try { recorderRef.current.stop(); } catch { /* ignore */ }
@@ -822,14 +826,14 @@ export default function LiveClassRoom() {
   };
 
   const handleLeaveOrEnd = async (endForAll = false) => {
-    if (savingRec) return;
-    const saved = staff ? await stopRecorderAndUpload(endForAll) : false;
-    if (endForAll && staff) {
+    if (savingRecRef.current) return;
+    if (staffRef.current) await stopRecorderAndUpload(endForAll);
+    if (endForAll && staffRef.current) {
       socketRef.current?.emit("class:end", classId);
       await send(`/online-classes/${classId}`, { status: "completed" }, "PATCH").catch(() => {});
     }
     stopMediaAndSocket();
-    nav(staff && saved ? "/online-classes?tab=publish" : "/online-classes");
+    nav(staffRef.current ? "/online-classes?tab=publish" : "/online-classes");
   };
 
   const sendChat = (e: React.FormEvent) => {

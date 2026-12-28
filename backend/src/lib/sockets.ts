@@ -307,16 +307,19 @@ export function initSockets(server: http.Server) {
     });
   });
 
-  // Auto-close abandoned live classes whose scheduled endTime + 12 minutes passed with 0 active participants
+  // Auto-close abandoned live classes whose scheduled end + 12 minutes passed with 0 active participants
   setInterval(async () => {
     try {
-      const cutoff = new Date(Date.now() - 12 * 60_000);
-      const stale = await OnlineClass.find({
+      const now = Date.now();
+      const liveRows = await OnlineClass.find({
         status: "live",
         deletedAt: { $exists: false },
-        endTime: { $lte: cutoff },
-      }).select("_id").limit(50).lean();
-      for (const c of stale) {
+      }).select("_id scheduledAt endTime durationMin").limit(50).lean();
+      for (const c of liveRows) {
+        const endTs = c.endTime
+          ? new Date(c.endTime).getTime()
+          : new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60_000;
+        if (now < endTs + 12 * 60_000) continue;
         const roomSize = io?.sockets.adapter.rooms.get(`class:${String(c._id)}`)?.size ?? 0;
         if (roomSize === 0) {
           await OnlineClass.updateOne({ _id: c._id, status: "live" }, { $set: { status: "completed" } });

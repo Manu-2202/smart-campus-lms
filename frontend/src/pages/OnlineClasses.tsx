@@ -135,7 +135,7 @@ export default function OnlineClasses() {
   const [busy, setBusy] = useState(false);
 
   const [viewMode, setViewMode] = useState<"table" | "calendar">("table");
-  const [statusFilter, setStatusFilter] = useState<"all" | "live" | "upcoming" | "completed" | "cancelled">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "live" | "upcoming" | "completed" | "published" | "cancelled">("all");
   const [calMonth, setCalMonth] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -187,6 +187,7 @@ export default function OnlineClasses() {
     upcoming: rows.filter(r => r.status === "scheduled").length,
     live: rows.filter(r => r.status === "live").length,
     completed: rows.filter(r => r.status === "completed").length,
+    published: rows.filter(r => !!r.recordingPublished).length,
     cancelled: rows.filter(r => r.status === "cancelled").length,
   }), [rows]);
 
@@ -194,6 +195,7 @@ export default function OnlineClasses() {
     if (statusFilter === "upcoming") return rows.filter(r => r.status === "scheduled");
     if (statusFilter === "live") return rows.filter(r => r.status === "live");
     if (statusFilter === "completed") return rows.filter(r => r.status === "completed");
+    if (statusFilter === "published") return rows.filter(r => !!r.recordingPublished);
     if (statusFilter === "cancelled") return rows.filter(r => r.status === "cancelled");
     return rows;
   }, [rows, statusFilter]);
@@ -951,6 +953,7 @@ export default function OnlineClasses() {
                 { id: "live", label: "Live Classes", count: counts.live },
                 { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
                 { id: "completed", label: "Completed Classes", count: counts.completed },
+                { id: "published", label: "Published", count: counts.published },
                 { id: "cancelled", label: "Cancelled Classes", count: counts.cancelled },
               ] as const).map(st => {
                 const active = statusFilter === st.id;
@@ -1087,9 +1090,29 @@ export default function OnlineClasses() {
                   },
                   {
                     key: "status",
-                    label: "Status",
-                    sortValue: (c: any) => c.status,
-                    render: (c: any) => <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />,
+                    label: "Status & Publish",
+                    sortValue: (c: any) => `${c.status}-${c.recordingPublished ? "1" : "0"}`,
+                    render: (c: any) => {
+                      const hasRec = (c.recordings?.length ?? 0) > 0;
+                      const pubCols = (c.publishedCollegeIds?.length ?? 0);
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />
+                          {c.recordingPublished ? (
+                            <StatusBadge label={pubCols > 1 ? `Published (${pubCols})` : "Published"} tone="success" />
+                          ) : hasRec ? (
+                            <button
+                              type="button"
+                              onClick={() => setTab("publish")}
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300"
+                              title="Open Publish Class tab"
+                            >
+                              Ready to Publish
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    },
                   },
                   {
                     key: "actions",
@@ -1097,6 +1120,7 @@ export default function OnlineClasses() {
                     className: "text-right",
                     render: (c: any) => {
                       const closed = c.status === "completed" || c.status === "cancelled";
+                      const hasRec = (c.recordings?.length ?? 0) > 0;
                       const url = meetUrlOf(c);
                       return (
                         <div className="flex items-center justify-end gap-1">
@@ -1105,9 +1129,24 @@ export default function OnlineClasses() {
                               <Video size={12} /> Launch
                             </Link>
                           )}
+                          {hasRec && !c.recordingPublished && (
+                            <button
+                              type="button"
+                              disabled={pubBusyId === c._id}
+                              onClick={() => publishRecording(c, true)}
+                              className="btn-ghost !px-2.5 !py-1 text-xs text-emerald-700 dark:text-emerald-300"
+                              title="Publish class recording to default college"
+                            >
+                              {pubBusyId === c._id ? "…" : "Publish"}
+                            </button>
+                          )}
                           <DropdownMenu
                             actions={[
                               { label: "View Details", onClick: () => setViewClass(c) },
+                              ...(hasRec ? [{
+                                label: c.recordingPublished ? "Manage Publish Targets" : "Publish Class Recording",
+                                onClick: () => setTab("publish"),
+                              }] : []),
                               { label: "Edit Class", onClick: () => openEditModal(c) },
                               { label: "Manage Students", onClick: () => openEnrollModal(c) },
                               { label: "Copy Class Link", onClick: () => copyMeetUrl(url || lmsClassUrlOf(c)) },

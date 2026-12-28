@@ -1,5 +1,5 @@
 import { Navigate, Outlet, Route, Routes } from "react-router-dom";
-import { Component, ErrorInfo, ReactNode, Suspense, lazy, useEffect, useState } from "react";
+import { Component, ComponentType, ErrorInfo, ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { isDeptLeader, isStaff, isSuperAdmin, useAuth } from "./lib/auth";
 import { ThemeProvider, useTheme } from "./lib/theme";
@@ -8,21 +8,34 @@ import { Sidebar } from "./components/Sidebar";
 import { Header } from "./components/Header";
 import Login from "./pages/Login";
 
-const Dashboard = lazy(() => import("./pages/Dashboard"));
-const Colleges = lazy(() => import("./pages/Colleges"));
-const Assignments = lazy(() => import("./pages/Assignments"));
-const ExamRoom = lazy(() => import("./pages/ExamRoom"));
-const InterviewRoom = lazy(() => import("./pages/InterviewRoom"));
-const VirtualInterviews = lazy(() => import("./pages/VirtualInterviews"));
-const Results = lazy(() => import("./pages/Results"));
-const Videos = lazy(() => import("./pages/Videos"));
-const Placements = lazy(() => import("./pages/Placements"));
-const LiveCams = lazy(() => import("./pages/LiveCams"));
-const Logs = lazy(() => import("./pages/Logs"));
-const LiveClassRoom = lazy(() => import("./pages/LiveClassRoom"));
-const Manage = lazy(() => import("./pages/Manage"));
-const OnlineClasses = lazy(() => import("./pages/OnlineClasses"));
-const Profile = lazy(() => import("./pages/Profile"));
+const lazyRetry = <T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) =>
+  lazy(() =>
+    factory().catch(err => {
+      const k = "sc-chunk-reload";
+      const prev = Number(sessionStorage.getItem(k) || 0);
+      if (Date.now() - prev > 10_000) {
+        sessionStorage.setItem(k, String(Date.now()));
+        window.location.reload();
+      }
+      throw err;
+    })
+  );
+
+const Dashboard = lazyRetry(() => import("./pages/Dashboard"));
+const Colleges = lazyRetry(() => import("./pages/Colleges"));
+const Assignments = lazyRetry(() => import("./pages/Assignments"));
+const ExamRoom = lazyRetry(() => import("./pages/ExamRoom"));
+const InterviewRoom = lazyRetry(() => import("./pages/InterviewRoom"));
+const VirtualInterviews = lazyRetry(() => import("./pages/VirtualInterviews"));
+const Results = lazyRetry(() => import("./pages/Results"));
+const Videos = lazyRetry(() => import("./pages/Videos"));
+const Placements = lazyRetry(() => import("./pages/Placements"));
+const LiveCams = lazyRetry(() => import("./pages/LiveCams"));
+const Logs = lazyRetry(() => import("./pages/Logs"));
+const LiveClassRoom = lazyRetry(() => import("./pages/LiveClassRoom"));
+const Manage = lazyRetry(() => import("./pages/Manage"));
+const OnlineClasses = lazyRetry(() => import("./pages/OnlineClasses"));
+const Profile = lazyRetry(() => import("./pages/Profile"));
 
 function Shell() {
   const { me, loading } = useAuth();
@@ -94,7 +107,17 @@ function Guard({ ok, children }: { ok: boolean; children: JSX.Element }) {
 class AppErrorBoundary extends Component<{ children: ReactNode }, { err: Error | null }> {
   state = { err: null as Error | null };
   static getDerivedStateFromError(err: Error) { return { err }; }
-  componentDidCatch(err: Error, info: ErrorInfo) { console.error("UI Error:", err, info); }
+  componentDidCatch(err: Error, info: ErrorInfo) {
+    console.error("UI Error:", err, info);
+    if (/dynamically imported module|Loading chunk/i.test(err?.message || "")) {
+      const k = "sc-chunk-reload";
+      const prev = Number(sessionStorage.getItem(k) || 0);
+      if (Date.now() - prev > 10_000) {
+        sessionStorage.setItem(k, String(Date.now()));
+        window.location.reload();
+      }
+    }
+  }
   render() {
     if (this.state.err) {
       return (

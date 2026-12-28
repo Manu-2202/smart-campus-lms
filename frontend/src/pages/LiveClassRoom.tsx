@@ -33,13 +33,23 @@ function fmtClockSec(sec: number) {
 
 function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: string }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const [autoplayMuted, setAutoplayMuted] = useState(false);
+
   useEffect(() => {
     const el = ref.current;
     if (!el || !tile.stream) return;
     if (el.srcObject !== tile.stream) {
       el.srcObject = tile.stream;
     }
-    el.play().catch(() => {});
+    el.muted = false;
+    setAutoplayMuted(false);
+    el.play().catch(() => {
+      // Android/iOS browsers block unmuted autoplay on dynamically attached streams:
+      // mute to guarantee video/screen-share renders immediately, with one-tap unmute pill.
+      el.muted = true;
+      setAutoplayMuted(true);
+      el.play().catch(() => {});
+    });
   }, [tile.stream, tile.streamVersion, tile.cam, tile.sharing]);
 
   const showVideo = !!tile.stream && (tile.cam || !!tile.sharing);
@@ -63,6 +73,21 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
         <div className="absolute left-2.5 top-2.5 flex items-center gap-1 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow">
           <MonitorUp size={11} /> Presenting
         </div>
+      )}
+      {autoplayMuted && (
+        <button
+          type="button"
+          onClick={() => {
+            if (ref.current) {
+              ref.current.muted = false;
+              ref.current.play().catch(() => {});
+            }
+            setAutoplayMuted(false);
+          }}
+          className="absolute right-2.5 bottom-2.5 z-20 rounded-full bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-lg hover:bg-indigo-500"
+        >
+          Tap to Unmute Audio
+        </button>
       )}
       {tile.hand && (
         <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 shadow">
@@ -671,6 +696,17 @@ export default function LiveClassRoom() {
         pc.onicecandidate = ev => {
           if (ev.candidate) socket.emit("class:ice", { to: peerSocketId, candidate: ev.candidate });
         };
+        pc.oniceconnectionstatechange = () => {
+          if (pc.iceConnectionState === "failed") {
+            void (async () => {
+              try {
+                const offer = await pc.createOffer({ iceRestart: true });
+                await pc.setLocalDescription(offer);
+                socket.emit("class:offer", { to: peerSocketId, sdp: offer, classId });
+              } catch { /* ignore */ }
+            })();
+          }
+        };
         return pc;
       };
 
@@ -810,16 +846,24 @@ export default function LiveClassRoom() {
     } catch { /* ignore */ }
   };
 
-  const swapVideoTrackOnPeers = async (newTrack: MediaStreamTrack | null, ownerStream: MediaStream | null) => {
+  const swapVideoTrackOnPeers = async (newTrack: MediaStreamTrack | null, ownerStream: MediaStream | null, renegotiate = true) => {
+    if (newTrack && sharingRef.current) {
+      try { (newTrack as any).contentHint = "detail"; } catch { /* ignore */ }
+    }
     for (const [peerSid, pc] of Object.entries(pcsRef.current)) {
       const videoTransceiver = pc.getTransceivers().find(
         t => t.sender.track?.kind === "video" || t.receiver.track?.kind === "video"
       );
       const sender = videoTransceiver?.sender ?? pc.getSenders().find(s => s.track?.kind === "video");
       if (sender) {
+        if (videoTransceiver && newTrack && videoTransceiver.direction !== "sendrecv") {
+          try { videoTransceiver.direction = "sendrecv"; } catch { /* ignore */ }
+        }
         await sender.replaceTrack(newTrack).catch(() => {});
       } else if (newTrack && ownerStream) {
         pc.addTrack(newTrack, ownerStream);
+      }
+      if (renegotiate) {
         try {
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
@@ -835,31 +879,33 @@ export default function LiveClassRoom() {
       screenStreamRef.current = null;
       if (recScreenVideoElRef.current) recScreenVideoElRef.current.srcObject = null;
       const camTrack = localStreamRef.current?.getVideoTracks()?.[0] ?? null;
-      await swapVideoTrackOnPeers(camTrack, localStreamRef.current);
       sharingRef.current = false;
       setSharing(false);
+      await swapVideoTrackOnPeers(camTrack, localStreamRef.current, true);
       socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: camOnRef.current, sharing: false });
       return;
     }
     try {
-      const ds = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      const ds = await navigator.mediaDevices.getDisplayMedia({
+        video: { width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 15, max: 20 } },
+      });
       screenStreamRef.current = ds;
       if (recScreenVideoElRef.current) {
         recScreenVideoElRef.current.srcObject = ds;
         recScreenVideoElRef.current.play().catch(() => {});
       }
       const screenTrack = ds.getVideoTracks()[0];
-      await swapVideoTrackOnPeers(screenTrack, ds);
+      sharingRef.current = true;
+      setSharing(true);
+      await swapVideoTrackOnPeers(screenTrack, ds, true);
       screenTrack.onended = () => {
         sharingRef.current = false;
         setSharing(false);
         if (recScreenVideoElRef.current) recScreenVideoElRef.current.srcObject = null;
         const camTrack = localStreamRef.current?.getVideoTracks()?.[0] ?? null;
-        void swapVideoTrackOnPeers(camTrack, localStreamRef.current);
+        void swapVideoTrackOnPeers(camTrack, localStreamRef.current, true);
         socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: camOnRef.current, sharing: false });
       };
-      sharingRef.current = true;
-      setSharing(true);
       socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: camOnRef.current, sharing: true });
     } catch { /* cancelled */ }
   };

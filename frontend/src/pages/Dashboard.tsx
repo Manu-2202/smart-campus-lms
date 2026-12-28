@@ -11,6 +11,7 @@ import {
 } from "recharts";
 import { get, send } from "../lib/api";
 import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
+import { useTheme } from "../lib/theme";
 import {
   EmptyState, ErrorBox, LoadingSkeleton, StatusBadge, fmt,
   useToast,
@@ -25,6 +26,7 @@ function greeting() {
 
 export default function Dashboard() {
   const { me } = useAuth();
+  const { accentHex } = useTheme();
   const nav = useNavigate();
   const toast = useToast();
   const staff = isStaff(me?.role);
@@ -221,7 +223,7 @@ export default function Dashboard() {
                     <XAxis dataKey="day" fontSize={11} tickLine={false} axisLine={false} />
                     <YAxis allowDecimals={false} fontSize={11} tickLine={false} axisLine={false} />
                     <Tooltip contentStyle={{ borderRadius: 10, fontSize: 12 }} />
-                    <Area type="monotone" dataKey="exams" stroke="#4F46E5" fill="#4F46E5" fillOpacity={0.12} strokeWidth={2} name="Exams" />
+                    <Area type="monotone" dataKey="exams" stroke={accentHex} fill={accentHex} fillOpacity={0.14} strokeWidth={2} name="Exams" />
                     <Area type="monotone" dataKey="interviews" stroke="#10B981" fill="#10B981" fillOpacity={0.12} strokeWidth={2} name="Interviews" />
                     <Area type="monotone" dataKey="alerts" stroke="#F59E0B" fill="#F59E0B" fillOpacity={0.1} strokeWidth={1.5} name="Alerts" />
                   </AreaChart>
@@ -272,7 +274,7 @@ export default function Dashboard() {
                     <XAxis dataKey="name" fontSize={11} tickLine={false} axisLine={false} />
                     <YAxis allowDecimals={false} fontSize={11} tickLine={false} axisLine={false} />
                     <Tooltip contentStyle={{ borderRadius: 10, fontSize: 12 }} />
-                    <Bar dataKey="students" fill="#4F46E5" radius={[4, 4, 0, 0]} name="Users" />
+                    <Bar dataKey="students" fill={accentHex} radius={[4, 4, 0, 0]} name="Users" />
                     <Bar dataKey="exams" fill="#0EA5E9" radius={[4, 4, 0, 0]} name="Exams" />
                     <Bar dataKey="interviews" fill="#10B981" radius={[4, 4, 0, 0]} name="Interviews" />
                   </BarChart>
@@ -286,7 +288,7 @@ export default function Dashboard() {
                     <XAxis dataKey="name" fontSize={11} tickLine={false} axisLine={false} />
                     <YAxis allowDecimals={false} fontSize={11} tickLine={false} axisLine={false} />
                     <Tooltip contentStyle={{ borderRadius: 10, fontSize: 12 }} />
-                    <Bar dataKey="attempts" fill="#4F46E5" radius={[4, 4, 0, 0]} name="Attempts" />
+                    <Bar dataKey="attempts" fill={accentHex} radius={[4, 4, 0, 0]} name="Attempts" />
                   </BarChart>
                 </ResponsiveContainer>
               )}
@@ -308,7 +310,7 @@ export default function Dashboard() {
                       {analytics.ivDist.map((entry, idx) => (
                         <Cell
                           key={entry.name}
-                          fill={entry.name === "completed" ? "#10B981" : entry.name === "terminated" ? "#EF4444" : idx === 0 ? "#4F46E5" : "#0EA5E9"}
+                          fill={entry.name === "completed" ? "#10B981" : entry.name === "terminated" ? "#EF4444" : idx === 0 ? accentHex : "#0EA5E9"}
                         />
                       ))}
                     </Pie>

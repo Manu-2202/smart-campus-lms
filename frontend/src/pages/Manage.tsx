@@ -2,10 +2,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
-  Check, ChevronLeft, ChevronRight, Download, FileSpreadsheet,
-  Lock, Plus, Search, ShieldCheck, Upload,
+  AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, Download,
+  FileSpreadsheet, FileText, Lock, Plus, Search, ShieldCheck, Trash2, Upload,
 } from "lucide-react";
-import { get, send } from "../lib/api";
+import { get, send, uploadRaw } from "../lib/api";
 import { isDeptLeader, isSuperAdmin, useAuth } from "../lib/auth";
 import {
   DataTable, DropdownMenu, EmptyState, FormInput, Modal, Page,
@@ -117,6 +117,11 @@ function ExamWizardSection({
   const [qSearch, setQSearch] = useState("");
   const [newAddedIds, setNewAddedIds] = useState<string[]>([]);
   const [allocating, setAllocating] = useState(false);
+  const [extracting, setExtracting] = useState(false);
+  const [extractedMeta, setExtractedMeta] = useState<{ fileName: string; fileType: string } | null>(null);
+  const [extractedQs, setExtractedQs] = useState<any[]>([]);
+  const [savingBulk, setSavingBulk] = useState(false);
+  const qFileRef = useRef<HTMLInputElement>(null);
   const [f, setF] = useState<any>(blank);
   const [saving, setSaving] = useState(false);
 
@@ -189,7 +194,91 @@ function ExamWizardSection({
     setF(blank);
     setPaperMode("new");
     setNewAddedIds([]);
+    setExtractedQs([]);
+    setExtractedMeta(null);
     setStep(1);
+  };
+
+  const handleQuestionFileUpload = async (file?: File) => {
+    if (!file) return;
+    setExtracting(true);
+    try {
+      const res = await uploadRaw(`/examinations/extract-questions?filename=${encodeURIComponent(file.name)}`, file);
+      const list = Array.isArray(res?.questions) ? res.questions : [];
+      setExtractedMeta({ fileName: res?.fileName || file.name, fileType: res?.fileType || "File" });
+      setExtractedQs(list);
+      if (!list.length) {
+        toast.warning("No questions detected", `Could not find formatted questions in "${file.name}". Ensure questions are numbered (1., Q1.) or structured in columns.`);
+      } else {
+        toast.success("Questions extracted", `Found ${list.length} question(s) from ${file.name}. Review and click "Add to Exam".`);
+      }
+    } catch (err: any) {
+      toast.error("Extraction failed", err?.message || "Could not read uploaded file");
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const saveExtractedQuestions = async () => {
+    const valid = extractedQs.filter(q => String(q.text || "").trim().length > 0);
+    if (!valid.length) return;
+    setSavingBulk(true);
+    try {
+      const payload = valid.map((q: any) => {
+        const type = q.type || "mcq";
+        const item: any = {
+          type,
+          text: String(q.text).trim(),
+          marks: Math.max(0.5, Number(q.marks || 1)),
+          difficulty: ["easy", "medium", "hard"].includes(q.difficulty) ? q.difficulty : "medium",
+          topic: q.topic || undefined,
+          published: true,
+        };
+        if (["mcq", "multi", "image"].includes(type)) {
+          const opts = (q.options ?? []).filter((o: any) => String(o.text || "").trim()).map((o: any, i: number) => ({
+            id: o.id || `o${i + 1}`,
+            text: String(o.text).trim(),
+            isCorrect: !!o.isCorrect,
+          }));
+          if (opts.length >= 2) {
+            if (!opts.some((o: any) => o.isCorrect)) opts[0].isCorrect = true;
+            item.options = opts;
+          } else {
+            item.type = "descriptive";
+          }
+        } else if (type === "truefalse") {
+          const tCorrect = q.options?.find((o: any) => o.isCorrect)?.text !== "False";
+          item.options = [
+            { id: "t", text: "True", isCorrect: tCorrect },
+            { id: "f", text: "False", isCorrect: !tCorrect },
+          ];
+        } else if (type === "fill" || type === "short") {
+          item.answers = (q.answers ?? []).map((a: any) => String(a).trim()).filter(Boolean);
+          if (!item.answers.length) item.answers = ["Answer"];
+        } else if (type === "programming") {
+          item.testCases = (q.testCases ?? []).length
+            ? q.testCases
+            : [{ input: "", expected: "OK", hidden: false, weight: 1 }];
+        }
+        return item;
+      });
+      const res = await send("/examinations/questions/bulk", {
+        collegeId: collegeId || me?.collegeId,
+        questions: payload,
+      });
+      const addedIds = (res?.questionIds ?? []) as string[];
+      setNewAddedIds(prev => [...new Set([...prev, ...addedIds])]);
+      const nextIds = [...new Set([...(f.questions ?? []), ...addedIds])];
+      setExtractedQs([]);
+      setExtractedMeta(null);
+      await qc.invalidateQueries({ queryKey: ["qbank", collegeId] });
+      await applySelectedQuestions(nextIds);
+      toast.success("Extracted questions added", `${addedIds.length} question(s) added and marks balanced to ${targetTotalMarks}.`);
+    } catch (err: any) {
+      toast.error("Save failed", err?.details?.formErrors?.[0] || err?.message || "Could not save extracted questions");
+    } finally {
+      setSavingBulk(false);
+    }
   };
 
   const validateStep1 = () => {
@@ -424,59 +513,239 @@ function ExamWizardSection({
         )}
 
         {step === 2 && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-5">
+            {/* Top Clear Controls Row */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 pb-4 dark:border-zinc-800">
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" className={paperMode === "new" ? "btn !py-1.5 text-xs" : "btn-ghost !py-1.5 text-xs"} onClick={() => setPaperMode("new")}>New Paper</button>
-                <button type="button" className={paperMode === "previous" ? "btn !py-1.5 text-xs" : "btn-ghost !py-1.5 text-xs"} onClick={() => setPaperMode("previous")}>Previous Paper Bank</button>
+                <button type="button" className={paperMode === "new" ? "btn text-sm" : "btn-ghost text-sm"} onClick={() => setPaperMode("new")}>New Paper</button>
+                <button type="button" className={paperMode === "previous" ? "btn text-sm" : "btn-ghost text-sm"} onClick={() => setPaperMode("previous")}>Previous Paper Bank</button>
                 <div className="relative">
-                  <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
                   <input
-                    className="input !w-48 !py-1.5 !pl-7 text-xs"
+                    className="input !w-56 !py-2 !pl-9 !text-sm"
                     placeholder="Search questions…"
                     value={qSearch}
                     onChange={e => setQSearch(e.target.value)}
                   />
                 </div>
-                <select className="input !w-36 !py-1.5 text-xs" value={qTypeFilter} onChange={e => setQTypeFilter(e.target.value)}>
+                <select className="input !w-44 !py-2 !text-sm" value={qTypeFilter} onChange={e => setQTypeFilter(e.target.value)}>
                   <option value="">All Question Types</option>
                   <option value="mcq">MCQ</option>
                   <option value="multi">Multi-Select</option>
                   <option value="programming">Coding</option>
                   <option value="short">Aptitude / Short</option>
                   <option value="truefalse">True / False</option>
+                  <option value="descriptive">Descriptive</option>
                 </select>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge
-                  label={`${f.questions.length} Qs · ${totalSelectedMarks} / ${targetTotalMarks || totalSelectedMarks} marks`}
-                  tone={targetTotalMarks > 0 && f.questions.length > 0 && Math.abs(totalSelectedMarks - targetTotalMarks) > 0.01 ? "warning" : "indigo"}
-                />
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-semibold tabular-nums ${
+                    targetTotalMarks > 0 && f.questions.length > 0 && Math.abs(totalSelectedMarks - targetTotalMarks) > 0.01
+                      ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                      : "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                  }`}
+                >
+                  {f.questions.length} Qs · {totalSelectedMarks} / {targetTotalMarks || totalSelectedMarks} Marks
+                </span>
                 {f.questions.length > 0 && targetTotalMarks > 0 && (
                   <button
                     type="button"
                     disabled={allocating}
-                    className="btn-ghost !py-1.5 text-xs"
+                    className="btn-ghost text-sm"
                     onClick={() => allocateMarksToQuestions(f.questions, targetTotalMarks)}
                   >
-                    {allocating ? "Allocating…" : `Equalize (${targetTotalMarks})`}
+                    {allocating ? "Allocating…" : `Balance Marks (${targetTotalMarks})`}
                   </button>
                 )}
-                <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => setInlineQ(v => !v)}>
-                  {inlineQ ? "Hide Form" : "+ Add New Question"}
+                <button type="button" className="btn text-sm" onClick={() => setInlineQ(v => !v)}>
+                  <Plus size={15} /> {inlineQ ? "Hide Question Form" : "Add Question"}
                 </button>
               </div>
             </div>
 
+            {/* File Attachment & Question Extractor Panel */}
+            <div
+              onDragOver={e => { e.preventDefault(); }}
+              onDrop={e => { e.preventDefault(); const file = e.dataTransfer.files?.[0]; if (file) void handleQuestionFileUpload(file); }}
+              className="flex flex-wrap items-center justify-between gap-4 rounded-xl border-2 border-dashed border-zinc-300/90 bg-zinc-50/70 p-4 transition hover:border-indigo-500/70 dark:border-zinc-700 dark:bg-zinc-900/40"
+            >
+              <div className="flex items-start gap-3">
+                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
+                  <FileText size={20} />
+                </div>
+                <div>
+                  <div className="text-base font-semibold text-zinc-900 dark:text-white">
+                    Upload File to Extract Questions Automatically
+                  </div>
+                  <p className="mt-0.5 text-sm text-zinc-600 dark:text-zinc-400">
+                    Attach <b>PDF (.pdf)</b>, <b>Word (.docx, .doc)</b>, <b>Excel / CSV (.xlsx, .csv)</b>, <b>Text / Markdown (.txt, .md)</b>, <b>JSON</b>, or any document file.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={qFileRef}
+                  type="file"
+                  accept=".pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.xls,.json,.rtf,.html,.htm,.xml,*"
+                  className="hidden"
+                  onChange={e => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    void handleQuestionFileUpload(file);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={extracting}
+                  onClick={() => qFileRef.current?.click()}
+                  className="btn !px-4 !py-2.5 !text-sm"
+                >
+                  <Upload size={15} /> {extracting ? "Extracting Questions…" : "Attach File & Extract"}
+                </button>
+              </div>
+            </div>
+
+            {/* Extracted Questions Review Panel */}
+            {extractedQs.length > 0 && (
+              <div className="space-y-4 rounded-xl border border-indigo-200 bg-indigo-50/30 p-5 dark:border-indigo-900/60 dark:bg-indigo-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+                  <div>
+                    <h3 className="text-base font-semibold text-zinc-900 dark:text-white">
+                      Extracted {extractedQs.length} Question(s) from "{extractedMeta?.fileName}"
+                    </h3>
+                    <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                      Review or edit any question, verify correct answers, and click Add Extracted Questions.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn-ghost text-sm"
+                      disabled={savingBulk}
+                      onClick={() => { setExtractedQs([]); setExtractedMeta(null); }}
+                    >
+                      Discard
+                    </button>
+                    <button
+                      type="button"
+                      className="btn !px-4 !py-2 !text-sm"
+                      disabled={savingBulk}
+                      onClick={saveExtractedQuestions}
+                    >
+                      <CheckCircle2 size={15} /> {savingBulk ? "Adding to Exam…" : `Save & Add ${extractedQs.length} Questions`}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
+                  {extractedQs.map((eq, idx) => (
+                    <div key={idx} className="rounded-xl border border-zinc-200/90 bg-white p-4 space-y-3 dark:border-zinc-800 dark:bg-[#111114]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white">Q{idx + 1}</span>
+                          <select
+                            className="input !w-40 !py-1.5 !text-sm"
+                            value={eq.type}
+                            onChange={e => setExtractedQs(prev => prev.map((x, i) => i === idx ? { ...x, type: e.target.value } : x))}
+                          >
+                            <option value="mcq">MCQ</option>
+                            <option value="multi">Multi-Select</option>
+                            <option value="truefalse">True / False</option>
+                            <option value="short">Short Answer</option>
+                            <option value="fill">Fill Blank</option>
+                            <option value="descriptive">Descriptive</option>
+                            <option value="programming">Coding</option>
+                          </select>
+                          <label className="flex items-center gap-1.5 text-sm text-zinc-600 dark:text-zinc-300">
+                            <span>Marks:</span>
+                            <input
+                              type="number"
+                              min={0.5}
+                              step="any"
+                              className="input !w-20 !py-1.5 text-center !text-sm"
+                              value={eq.marks ?? 1}
+                              onChange={e => setExtractedQs(prev => prev.map((x, i) => i === idx ? { ...x, marks: Number(e.target.value) } : x))}
+                            />
+                          </label>
+                          {eq.needsAnswerReview && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              <AlertTriangle size={12} /> Confirm Answer
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                          onClick={() => setExtractedQs(prev => prev.filter((_, i) => i !== idx))}
+                          title="Remove extracted question"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+
+                      <textarea
+                        className="input !py-2 !text-sm leading-relaxed"
+                        rows={2}
+                        value={eq.text}
+                        onChange={e => setExtractedQs(prev => prev.map((x, i) => i === idx ? { ...x, text: e.target.value } : x))}
+                      />
+
+                      {Array.isArray(eq.options) && eq.options.length > 0 && ["mcq", "multi", "truefalse"].includes(eq.type) && (
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {eq.options.map((opt: any, oIdx: number) => (
+                            <div
+                              key={oIdx}
+                              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${
+                                opt.isCorrect
+                                  ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30"
+                                  : "border-zinc-200 dark:border-zinc-800"
+                              }`}
+                            >
+                              <input
+                                type={eq.type === "multi" ? "checkbox" : "radio"}
+                                name={`ext-ans-${idx}`}
+                                className="h-4 w-4 accent-emerald-600 shrink-0"
+                                checked={!!opt.isCorrect}
+                                onChange={() => {
+                                  setExtractedQs(prev => prev.map((x, i) => {
+                                    if (i !== idx) return x;
+                                    const nextOpts = x.options.map((oo: any, oi: number) =>
+                                      x.type === "multi"
+                                        ? (oi === oIdx ? { ...oo, isCorrect: !oo.isCorrect } : oo)
+                                        : { ...oo, isCorrect: oi === oIdx }
+                                    );
+                                    return { ...x, options: nextOpts, needsAnswerReview: false };
+                                  }));
+                                }}
+                              />
+                              <input
+                                className="w-full bg-transparent text-sm outline-none text-zinc-900 dark:text-white"
+                                value={opt.text}
+                                onChange={e => setExtractedQs(prev => prev.map((x, i) => i === idx ? {
+                                  ...x,
+                                  options: x.options.map((oo: any, oi: number) => oi === oIdx ? { ...oo, text: e.target.value } : oo),
+                                } : x))}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {paperMode === "previous" && (
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {!(prevPapers.data ?? []).filter((ex: any) => ex._id !== editId).length ? (
-                  <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
-                    {prevPapers.isLoading ? "Loading previous papers…" : "No previous question papers found yet. Switch to \"New Paper\" to create your first questions."}
+                  <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
+                    {prevPapers.isLoading ? "Loading previous papers…" : "No previous question papers found yet. Switch to \"New Paper\" to create or import questions from files."}
                   </div>
                 ) : (
                   <select
-                    className="input text-xs"
+                    className="input !py-2.5 !text-sm"
                     defaultValue=""
                     onChange={async e => {
                       const sourceId = e.target.value;
@@ -506,7 +775,7 @@ function ExamWizardSection({
             )}
 
             {inlineQ && (
-              <div className="rounded-2xl border border-indigo-200/70 bg-indigo-50/30 p-4 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+              <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/30 p-5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                 <QuestionForm
                   collegeId={collegeId}
                   onSaved={async q => {
@@ -521,25 +790,28 @@ function ExamWizardSection({
               </div>
             )}
 
-            <div className="max-h-72 overflow-auto rounded-2xl border border-slate-200/80 text-xs dark:border-slate-800">
+            <div className="max-h-[420px] overflow-auto rounded-xl border border-zinc-200/90 text-sm dark:border-zinc-800">
               {!orderedList.length ? (
-                <div className="p-6 text-center text-slate-500">
-                  {paperMode === "new" ? "Click \"+ Add New Question\" above or switch to Previous Paper Bank." : "No questions match your search/filter. Select a previous paper above to import questions."}
+                <div className="p-8 text-center text-sm text-zinc-500">
+                  {paperMode === "new"
+                    ? "Attach a PDF, Word, Excel, or text file above — or click \"Add Question\" to create one manually."
+                    : "No questions match your search/filter. Select a previous paper above to import questions."}
                 </div>
               ) : (
                 <table className="w-full">
-                  <thead className="bg-slate-50 text-left text-slate-500 dark:bg-slate-950">
-                    <tr><th className="p-2.5 w-10" /><th className="p-2.5 w-24">Order</th><th className="p-2.5">Question</th><th className="p-2.5 w-24 text-center">Marks</th></tr>
+                  <thead className="sticky top-0 border-b border-zinc-200/80 bg-zinc-50 text-left text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
+                    <tr><th className="p-3.5 w-12" /><th className="p-3.5 w-28">Order</th><th className="p-3.5">Question Prompt</th><th className="p-3.5 w-28 text-center">Marks</th></tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
                     {orderedList.map((q: any) => {
                       const selIdx = (f.questions as string[]).indexOf(q._id);
                       const selected = selIdx >= 0;
                       return (
-                        <tr key={q._id} className={selected ? "bg-indigo-50/40 dark:bg-indigo-950/20" : ""}>
-                          <td className="p-2.5 text-center">
+                        <tr key={q._id} className={selected ? "bg-indigo-50/40 dark:bg-indigo-950/20" : "hover:bg-zinc-50/60 dark:hover:bg-zinc-900/40"}>
+                          <td className="p-3.5 text-center">
                             <input
                               type="checkbox"
+                              className="h-4 w-4 accent-indigo-600"
                               checked={selected}
                               onChange={e => {
                                 const nextIds = e.target.checked
@@ -549,20 +821,20 @@ function ExamWizardSection({
                               }}
                             />
                           </td>
-                          <td className="p-2.5 whitespace-nowrap">
+                          <td className="p-3.5 whitespace-nowrap">
                             {selected ? (
-                              <span className="inline-flex items-center gap-1">
+                              <span className="inline-flex items-center gap-1.5">
                                 <span className="font-semibold text-indigo-600">Q{selIdx + 1}</span>
-                                <button type="button" className="rounded border px-1 hover:bg-slate-100 dark:border-slate-700" disabled={selIdx === 0} onClick={() => moveQ(q._id, -1)}>↑</button>
-                                <button type="button" className="rounded border px-1 hover:bg-slate-100 dark:border-slate-700" disabled={selIdx === f.questions.length - 1} onClick={() => moveQ(q._id, 1)}>↓</button>
+                                <button type="button" className="rounded border px-1.5 py-0.5 text-xs hover:bg-zinc-100 dark:border-zinc-700" disabled={selIdx === 0} onClick={() => moveQ(q._id, -1)}>↑</button>
+                                <button type="button" className="rounded border px-1.5 py-0.5 text-xs hover:bg-zinc-100 dark:border-zinc-700" disabled={selIdx === f.questions.length - 1} onClick={() => moveQ(q._id, 1)}>↓</button>
                               </span>
-                            ) : <span className="text-slate-400">—</span>}
+                            ) : <span className="text-zinc-400">—</span>}
                           </td>
-                          <td className="p-2.5">
-                            <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase dark:bg-slate-800">{q.type}</span>
-                            {q.text.slice(0, 90)}
+                          <td className="p-3.5 leading-relaxed text-zinc-900 dark:text-zinc-100">
+                            <span className="mr-2 inline-flex rounded-md bg-zinc-100 px-2 py-0.5 text-xs font-semibold uppercase text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">{q.type}</span>
+                            <span>{q.text}</span>
                           </td>
-                          <td className="p-2.5 text-center"><MarksCell q={q} onErr={m => toast.error("Marks error", m)} /></td>
+                          <td className="p-3.5 text-center"><MarksCell q={q} onErr={m => toast.error("Marks error", m)} /></td>
                         </tr>
                       );
                     })}

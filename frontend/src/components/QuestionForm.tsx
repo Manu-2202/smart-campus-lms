@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
+import { CheckCircle2, Plus, Trash2, Upload } from "lucide-react";
 import { send, uploadRaw } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { DRIVER } from "./CodeQuestion";
@@ -65,6 +65,7 @@ export function QuestionForm({
   const [f, setF] = useState<any>(blank);
   const [drvLang, setDrvLang] = useState("python");
   const [msg, setMsg] = useState("");
+  const [isErr, setIsErr] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploadingImg, setUploadingImg] = useState(false);
 
@@ -107,11 +108,11 @@ export function QuestionForm({
 
   const uploadImg = async (file: File | undefined) => {
     if (!file) return;
-    setUploadingImg(true); setMsg("");
+    setUploadingImg(true); setMsg(""); setIsErr(false);
     try {
       const up = await uploadRaw(`/videos/materials/upload?module=video_material&filename=${encodeURIComponent(file.name)}`, file);
       setF((p: any) => ({ ...p, imageKey: up.url || up.key }));
-    } catch (e: any) { setMsg(e.message); }
+    } catch (e: any) { setIsErr(true); setMsg(e.message); }
     setUploadingImg(false);
   };
 
@@ -150,8 +151,9 @@ export function QuestionForm({
   };
 
   const save = async () => {
-    setMsg("");
+    setMsg(""); setIsErr(false);
     if (!f.text?.trim()) {
+      setIsErr(true);
       setMsg("Please enter the question prompt.");
       return;
     }
@@ -162,10 +164,12 @@ export function QuestionForm({
         : await send("/examinations/questions", build());
       rememberQuestionMarks(saved?.marks ?? f.marks);
       qc.invalidateQueries({ queryKey: ["qbank"] });
-      setMsg(initial?._id ? "Question updated" : "Question added");
+      setIsErr(false);
+      setMsg(initial?._id ? "Question updated successfully." : "Question added to examination.");
       if (!initial?._id) setF(blank());
       onSaved?.(saved);
     } catch (e: any) {
+      setIsErr(true);
       const details = e.details?.formErrors?.join(", ") || (e.details?.fieldErrors ? Object.entries(e.details.fieldErrors).map(([k, v]) => `${k}: ${(v as string[]).join(", ")}`).join(" · ") : "");
       setMsg(details || e.message);
     }
@@ -173,83 +177,145 @@ export function QuestionForm({
   };
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-center justify-between">
-        <h3 className="font-semibold">{initial?._id ? "Edit question" : "Add question"}</h3>
-        {onCancel && <button type="button" className="btn-ghost text-xs" onClick={onCancel}>Cancel</button>}
+    <div className="space-y-4">
+      <div className="flex items-center justify-between border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+        <div>
+          <h3 className="text-base font-semibold text-zinc-900 dark:text-white">
+            {initial?._id ? "Edit Question" : "Create New Question"}
+          </h3>
+          <p className="text-sm text-zinc-500">Fill in clear question wording, options or test cases, and mark the correct answer.</p>
+        </div>
+        {onCancel && <button type="button" className="btn-ghost text-sm" onClick={onCancel}>Cancel</button>}
       </div>
 
-      <div className="space-y-1">
-        <label className="text-xs font-medium text-slate-500">Question type</label>
-        <select className="input" value={f.type} onChange={s("type")}>
-          {TYPE_LABELS.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-        </select>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="sm:col-span-2">
+          <label className="mb-1.5 block text-sm font-semibold text-zinc-700 dark:text-zinc-200">Question Type</label>
+          <select className="input !py-2.5 !text-sm" value={f.type} onChange={s("type")}>
+            {TYPE_LABELS.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1.5 block text-sm font-semibold text-zinc-700 dark:text-zinc-200">Marks</label>
+          <input className="input !py-2.5 !text-sm" type="number" min={0.5} step="any" value={f.marks} onChange={e => { rememberQuestionMarks(e.target.value); s("marks")(e); }} />
+        </div>
+        <div>
+          <label className="mb-1.5 block text-sm font-semibold text-zinc-700 dark:text-zinc-200">Difficulty</label>
+          <select className="input !py-2.5 !text-sm" value={f.difficulty} onChange={s("difficulty")}>
+            <option value="easy">Easy</option>
+            <option value="medium">Medium</option>
+            <option value="hard">Hard</option>
+          </select>
+        </div>
       </div>
 
-      <div className="space-y-1">
-        <label className="text-xs font-medium text-slate-500">Question prompt</label>
-        <textarea className="input h-20" placeholder="Enter the question text…" value={f.text} onChange={s("text")} />
+      <div className="space-y-1.5">
+        <label className="block text-sm font-semibold text-zinc-700 dark:text-zinc-200">Question Prompt *</label>
+        <textarea
+          className="input h-28 !py-2.5 !text-sm leading-relaxed"
+          placeholder="Type the complete question clearly…"
+          value={f.text}
+          onChange={s("text")}
+        />
       </div>
 
-      <div className="grid grid-cols-3 gap-2">
-        <div>
-          <label className="text-[11px] text-slate-500">Marks</label>
-          <input className="input" type="number" min={1} value={f.marks} onChange={e => { rememberQuestionMarks(e.target.value); s("marks")(e); }} />
-        </div>
-        <div>
-          <label className="text-[11px] text-slate-500">Difficulty</label>
-          <select className="input" value={f.difficulty} onChange={s("difficulty")}><option>medium</option><option>easy</option><option>hard</option></select>
-        </div>
-        <div>
-          <label className="text-[11px] text-slate-500">Topic (optional)</label>
-          <input className="input" placeholder="Topic" value={f.topic} onChange={s("topic")} />
-        </div>
+      <div className="space-y-1.5">
+        <label className="block text-sm font-semibold text-zinc-700 dark:text-zinc-200">Topic / Section (optional)</label>
+        <input className="input !py-2.5 !text-sm" placeholder="e.g. Data Structures, Aptitude, SQL, Operating Systems" value={f.topic} onChange={s("topic")} />
       </div>
 
       {f.type === "image" && (
-        <div className="space-y-2 rounded-xl border p-2.5 dark:border-slate-800">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Question image</span>
-            <label className="btn-ghost !py-1 text-xs cursor-pointer">
-              <Upload size={12} /> {uploadingImg ? "Uploading…" : "Upload image"}
+        <div className="space-y-2.5 rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-zinc-700 dark:text-zinc-200">Question Image</span>
+            <label className="btn-ghost text-sm cursor-pointer">
+              <Upload size={14} /> {uploadingImg ? "Uploading…" : "Upload Image"}
               <input type="file" accept=".png,.jpg,.jpeg,.webp" className="hidden" onChange={e => { uploadImg(e.target.files?.[0]); e.target.value = ""; }} />
             </label>
           </div>
-          <input className="input text-xs" placeholder="Or paste image URL (https://...)" value={f.imageKey} onChange={s("imageKey")} />
+          <input className="input !py-2.5 !text-sm" placeholder="Or paste image URL (https://...)" value={f.imageKey} onChange={s("imageKey")} />
         </div>
       )}
 
       {(isMcq || isMulti) && (
-        <div className="space-y-2 rounded-xl border p-2.5 dark:border-slate-800">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Options ({isMcq ? "select the 1 correct option" : "check all correct options"})</span>
-            <button type="button" className="btn-ghost !py-1 text-xs" onClick={() => setF((p: any) => ({ ...p, options: [...p.options, { id: `o${p.options.length + 1}`, text: "", isCorrect: false }] }))}>+ Add option</button>
-          </div>
-          {f.options.map((o: any, idx: number) => (
-            <div key={idx} className="flex items-center gap-2">
-              <input
-                type={isMcq ? "radio" : "checkbox"}
-                name="mcq-correct"
-                checked={!!o.isCorrect}
-                onChange={() => isMcq ? setSingleCorrect(idx) : toggleMultiCorrect(idx)}
-                title="Mark as correct answer"
-              />
-              <input className="input flex-1" placeholder={`Option ${idx + 1}`} value={o.text} onChange={e => setOptText(idx, e.target.value)} />
-              {f.options.length > 2 && (
-                <button type="button" className="btn-ghost !px-2 !py-1 text-xs text-red-600" onClick={() => setF((p: any) => ({ ...p, options: p.options.filter((_: any, i: number) => i !== idx) }))}>×</button>
-              )}
+        <div className="space-y-3 rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">Answer Options</div>
+              <div className="text-xs text-zinc-500">{isMcq ? "Select the 1 correct answer below" : "Check all correct answers below"}</div>
             </div>
-          ))}
+            <button
+              type="button"
+              className="btn-ghost text-sm"
+              onClick={() => setF((p: any) => ({ ...p, options: [...p.options, { id: `o${p.options.length + 1}`, text: "", isCorrect: false }] }))}
+            >
+              <Plus size={14} /> Add Option
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            {f.options.map((o: any, idx: number) => (
+              <div
+                key={idx}
+                className={`flex items-center gap-3 rounded-xl border px-3 py-2 transition ${
+                  o.isCorrect
+                    ? "border-emerald-300 bg-emerald-50/60 dark:border-emerald-800 dark:bg-emerald-950/30"
+                    : "border-zinc-200 bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-950/40"
+                }`}
+              >
+                <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                  <input
+                    type={isMcq ? "radio" : "checkbox"}
+                    name="mcq-correct"
+                    className="h-4 w-4 accent-emerald-600"
+                    checked={!!o.isCorrect}
+                    onChange={() => isMcq ? setSingleCorrect(idx) : toggleMultiCorrect(idx)}
+                  />
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-white text-xs font-bold text-zinc-700 ring-1 ring-zinc-200 dark:bg-zinc-800 dark:text-zinc-200 dark:ring-zinc-700">
+                    {String.fromCharCode(65 + idx)}
+                  </span>
+                </label>
+                <input
+                  className="input flex-1 !py-2 !text-sm"
+                  placeholder={`Enter Option ${String.fromCharCode(65 + idx)}…`}
+                  value={o.text}
+                  onChange={e => setOptText(idx, e.target.value)}
+                />
+                {o.isCorrect && (
+                  <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
+                    <CheckCircle2 size={12} /> Correct
+                  </span>
+                )}
+                {f.options.length > 2 && (
+                  <button
+                    type="button"
+                    className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                    onClick={() => setF((p: any) => ({ ...p, options: p.options.filter((_: any, i: number) => i !== idx) }))}
+                    title="Remove option"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
       {f.type === "truefalse" && (
-        <div className="space-y-1.5 rounded-xl border p-2.5 dark:border-slate-800">
-          <div className="text-xs font-medium text-slate-500">Correct answer</div>
-          <div className="flex gap-4 text-sm">
+        <div className="space-y-2.5 rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+          <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">Correct Answer</div>
+          <div className="flex gap-3 text-sm font-medium">
             {(["True", "False"] as const).map(val => (
-              <label key={val} className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 dark:border-slate-700">
-                <input type="radio" name="tf-correct" checked={f.tfAnswer === val} onChange={() => setF((p: any) => ({ ...p, tfAnswer: val }))} />
+              <label
+                key={val}
+                className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-4 py-2.5 transition ${
+                  f.tfAnswer === val
+                    ? "border-emerald-400 bg-emerald-50/70 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+                    : "border-zinc-200 dark:border-zinc-700"
+                }`}
+              >
+                <input type="radio" name="tf-correct" className="h-4 w-4 accent-emerald-600" checked={f.tfAnswer === val} onChange={() => setF((p: any) => ({ ...p, tfAnswer: val }))} />
                 <span>{val}</span>
               </label>
             ))}
@@ -258,16 +324,20 @@ export function QuestionForm({
       )}
 
       {isInput && (
-        <div className="space-y-2 rounded-xl border p-2.5 dark:border-slate-800">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Accepted answers (case-insensitive)</span>
-            <button type="button" className="btn-ghost !py-1 text-xs" onClick={() => setF((p: any) => ({ ...p, answers: [...p.answers, ""] }))}>+ Add alternative</button>
+        <div className="space-y-3 rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">Accepted Answers (case-insensitive)</span>
+            <button type="button" className="btn-ghost text-sm" onClick={() => setF((p: any) => ({ ...p, answers: [...p.answers, ""] }))}>
+              <Plus size={14} /> Add Alternative
+            </button>
           </div>
           {f.answers.map((ans: string, idx: number) => (
             <div key={idx} className="flex items-center gap-2">
-              <input className="input flex-1" placeholder={`Accepted answer ${idx + 1}`} value={ans} onChange={e => setF((p: any) => ({ ...p, answers: p.answers.map((a: string, i: number) => i === idx ? e.target.value : a) }))} />
+              <input className="input flex-1 !py-2.5 !text-sm" placeholder={`Accepted answer ${idx + 1}`} value={ans} onChange={e => setF((p: any) => ({ ...p, answers: p.answers.map((a: string, i: number) => i === idx ? e.target.value : a) }))} />
               {f.answers.length > 1 && (
-                <button type="button" className="btn-ghost !px-2 !py-1 text-xs text-red-600" onClick={() => setF((p: any) => ({ ...p, answers: p.answers.filter((_: string, i: number) => i !== idx) }))}>×</button>
+                <button type="button" className="rounded-lg p-2 text-zinc-400 hover:bg-red-50 hover:text-red-600" onClick={() => setF((p: any) => ({ ...p, answers: p.answers.filter((_: string, i: number) => i !== idx) }))}>
+                  <Trash2 size={15} />
+                </button>
               )}
             </div>
           ))}
@@ -275,43 +345,56 @@ export function QuestionForm({
       )}
 
       {f.type === "descriptive" && (
-        <p className="rounded-xl bg-slate-50 p-2.5 text-xs text-slate-500 dark:bg-slate-800/60">
-          Students will get a multi-line answer box. Descriptive answers are marked as pending review and evaluated by staff in Results.
+        <p className="rounded-xl border border-zinc-200/80 bg-zinc-50 p-3.5 text-sm text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
+          Candidates will receive a multi-line answer box. Descriptive answers are evaluated by staff in Results.
         </p>
       )}
 
       {f.type === "programming" && (
-        <div className="space-y-2">
-          <div className="space-y-2 rounded-xl border p-2.5 dark:border-slate-800">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>Driver / starter code (no solution)</span>
-              <select className="input w-32 !py-1 text-xs" value={drvLang} onChange={e => setDrvLang(e.target.value)}>
+        <div className="space-y-3">
+          <div className="space-y-2.5 rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">Driver / Starter Code</span>
+              <select className="input w-40 !py-2 !text-sm" value={drvLang} onChange={e => setDrvLang(e.target.value)}>
                 {Object.keys(DRIVER).map(l => <option key={l} value={l}>{l}</option>)}
               </select>
             </div>
-            <textarea className="input h-28 font-mono text-xs" value={f.starterCode?.[drvLang] ?? DRIVER[drvLang]} onChange={e => setF((p: any) => ({ ...p, starterCode: { ...(p.starterCode ?? {}), [drvLang]: e.target.value } }))} />
+            <textarea className="input h-32 font-mono !text-sm" value={f.starterCode?.[drvLang] ?? DRIVER[drvLang]} onChange={e => setF((p: any) => ({ ...p, starterCode: { ...(p.starterCode ?? {}), [drvLang]: e.target.value } }))} />
           </div>
-          <div className="space-y-2 rounded-xl border p-2.5 dark:border-slate-800">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>Test cases (input & expected output)</span>
-              <button type="button" className="btn-ghost text-xs" onClick={() => setF((p: any) => ({ ...p, testCases: [...p.testCases, { input: "", expected: "", hidden: true, weight: 1 }] }))}>+ Add test case</button>
+          <div className="space-y-3 rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">Test Cases (Input &amp; Expected Output)</span>
+              <button type="button" className="btn-ghost text-sm" onClick={() => setF((p: any) => ({ ...p, testCases: [...p.testCases, { input: "", expected: "", hidden: true, weight: 1 }] }))}>
+                <Plus size={14} /> Add Test Case
+              </button>
             </div>
             {f.testCases.map((tc: any, idx: number) => (
-              <div key={idx} className="grid grid-cols-2 gap-2 border-t pt-2 dark:border-slate-800">
-                <textarea className="input h-16 font-mono text-xs" placeholder="Input (stdin)" value={tc.input} onChange={e => setTc(idx, { input: e.target.value })} />
-                <textarea className="input h-16 font-mono text-xs" placeholder="Expected output (stdout)" value={tc.expected} onChange={e => setTc(idx, { expected: e.target.value })} />
-                <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={!!tc.hidden} onChange={e => setTc(idx, { hidden: e.target.checked })} /> Hidden test case</label>
-                {f.testCases.length > 1 && <button type="button" className="btn-ghost justify-self-end text-xs text-red-600" onClick={() => setF((p: any) => ({ ...p, testCases: p.testCases.filter((_: any, i: number) => i !== idx) }))}>Remove</button>}
+              <div key={idx} className="grid grid-cols-2 gap-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                <textarea className="input h-20 font-mono !text-sm" placeholder="Input (stdin)" value={tc.input} onChange={e => setTc(idx, { input: e.target.value })} />
+                <textarea className="input h-20 font-mono !text-sm" placeholder="Expected output (stdout)" value={tc.expected} onChange={e => setTc(idx, { expected: e.target.value })} />
+                <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
+                  <input type="checkbox" className="h-4 w-4" checked={!!tc.hidden} onChange={e => setTc(idx, { hidden: e.target.checked })} />
+                  Hidden test case
+                </label>
+                {f.testCases.length > 1 && (
+                  <button type="button" className="btn-ghost justify-self-end text-sm text-red-600" onClick={() => setF((p: any) => ({ ...p, testCases: p.testCases.filter((_: any, i: number) => i !== idx) }))}>
+                    Remove
+                  </button>
+                )}
               </div>
             ))}
           </div>
         </div>
       )}
 
-      <button type="button" className="btn" disabled={busy || uploadingImg} onClick={save}>
-        {busy ? "Saving…" : initial?._id ? "Update question" : "Save question"}
-      </button>
-      {msg && <p className="text-sm">{msg}</p>}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        {msg ? (
+          <p className={`text-sm font-medium ${isErr ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}>{msg}</p>
+        ) : <span />}
+        <button type="button" className="btn !px-5 !py-2.5 !text-sm" disabled={busy || uploadingImg} onClick={save}>
+          {busy ? "Saving Question…" : initial?._id ? "Update Question" : "Save & Add Question"}
+        </button>
+      </div>
     </div>
   );
 }

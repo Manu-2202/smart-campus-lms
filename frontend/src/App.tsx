@@ -2,6 +2,7 @@ import { Navigate, Outlet, Route, Routes } from "react-router-dom";
 import { Component, ErrorInfo, ReactNode, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { isDeptLeader, isStaff, isSuperAdmin, useAuth } from "./lib/auth";
+import { ThemeProvider, useTheme } from "./lib/theme";
 import { get, send } from "./lib/api";
 import { Sidebar } from "./components/Sidebar";
 import { Header } from "./components/Header";
@@ -24,7 +25,8 @@ import Profile from "./pages/Profile";
 
 function Shell() {
   const { me, loading } = useAuth();
-  const [dark, setDark] = useState(() => localStorage.getItem("theme") === "dark");
+  const { theme, updateTheme } = useTheme();
+  const dark = theme.mode === "dark";
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("sidebar-collapsed") === "1");
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -43,11 +45,6 @@ function Shell() {
     const iv = setInterval(ping, 30_000);
     return () => clearInterval(iv);
   }, [me?._id]);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
-    localStorage.setItem("theme", dark ? "dark" : "light");
-  }, [dark]);
 
   useEffect(() => {
     localStorage.setItem("sidebar-collapsed", collapsed ? "1" : "0");
@@ -70,7 +67,7 @@ function Shell() {
   const alertCount = list.filter(s => (s.suspiciousCount ?? 0) > 0 || s.status === "terminated").length;
 
   return (
-    <div className="flex min-h-screen bg-[#FAFAFA] dark:bg-[#09090B]">
+    <div className="flex min-h-screen transition-colors" style={{ backgroundColor: "var(--canvas-bg)" }}>
       <Sidebar
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsed(c => !c)}
@@ -80,7 +77,7 @@ function Shell() {
         alertCount={alertCount}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <Header dark={dark} onToggleDark={() => setDark(d => !d)} onOpenMobile={() => setMobileOpen(true)} />
+        <Header dark={dark} onToggleDark={() => void updateTheme({ mode: dark ? "light" : "dark" })} onOpenMobile={() => setMobileOpen(true)} />
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 md:p-8">
           <Outlet />
         </main>
@@ -119,8 +116,9 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { err: Error |
 export default function App() {
   const { me } = useAuth();
   return (
-    <AppErrorBoundary>
-      <Routes>
+    <ThemeProvider>
+      <AppErrorBoundary>
+        <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/exam/:attemptId" element={<ExamRoom />} />
       <Route path="/interview/:interviewId" element={<InterviewRoom />} />
@@ -142,6 +140,7 @@ export default function App() {
         <Route path="profile" element={<Profile />} />
       </Route>
     </Routes>
-    </AppErrorBoundary>
+      </AppErrorBoundary>
+    </ThemeProvider>
   );
 }

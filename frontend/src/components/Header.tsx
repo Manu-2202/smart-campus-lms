@@ -190,7 +190,10 @@ export function Header({
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-zinc-200/80 bg-white/90 px-4 backdrop-blur-md md:px-6 dark:border-zinc-800/90 dark:bg-[#09090B]/90">
+      <header
+        className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-zinc-200/80 px-4 backdrop-blur-md transition-colors md:px-6 dark:border-zinc-800/90"
+        style={{ backgroundColor: "color-mix(in srgb, var(--surface-bg) 92%, transparent)" }}
+      >
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"

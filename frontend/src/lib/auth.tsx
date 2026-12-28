@@ -19,6 +19,7 @@ export type Me = {
   batch?: string;
   phone?: string;
   permissions?: string[];
+  uiTheme?: { accent?: string; surface?: string; mode?: string; customHex?: string };
 };
 
 const Ctx = createContext<{ me: Me | null; loading: boolean; logout: () => Promise<void> }>({ me: null, loading: true, logout: async () => {} });

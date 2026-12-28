@@ -1,4 +1,5 @@
-import { Router } from "express";
+import express, { Router } from "express";
+import path from "node:path";
 import { z } from "zod";
 import { ApiError, ah, audit, authenticate, ok, paging, staff, validate } from "../lib/http.js";
 import {
@@ -10,6 +11,7 @@ import { scheduleAutoSubmit } from "../lib/queue.js";
 import { emitMonitor } from "../lib/sockets.js";
 import { downloadUrl } from "../lib/storage.js";
 import { env } from "../env.js";
+import { extractQuestionsFromBuffer } from "../services/questionExtractor.js";
 
 const r = Router();
 r.use(authenticate);
@@ -53,6 +55,47 @@ r.post("/questions", requireRole(...staff), validate(qSchema), ah(async (req, re
   const q = await Question.create({ ...req.body, collegeId, departmentId, createdBy: req.user!.id });
   await audit(req, "question.create", "Question", String(q._id));
   ok(res, q);
+}));
+
+r.post("/extract-questions", requireRole(...staff), express.raw({ type: "*/*", limit: "25mb" }), ah(async (req, res) => {
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  if (!buf.length) throw new ApiError(400, "EMPTY_FILE", "Uploaded file is empty");
+  const fileName = path.basename(String(req.query.filename || "questions.txt"));
+  const extracted = await extractQuestionsFromBuffer(buf, fileName);
+  ok(res, {
+    fileName,
+    fileType: extracted.fileType,
+    rawTextLength: extracted.rawTextLength,
+    extractedCount: extracted.questions.length,
+    questions: extracted.questions,
+  });
+}));
+
+r.post("/questions/bulk", requireRole(...staff), validate(z.object({
+  collegeId: z.string().optional(),
+  departmentId: z.string().optional(),
+  questions: z.array(qSchema).min(1).max(200),
+})), ah(async (req, res) => {
+  const collegeId = resolveCollegeScope(req, req.body.collegeId);
+  if (!collegeId) throw new ApiError(400, "COLLEGE_REQUIRED", "collegeId is required");
+  const departmentId = req.body.departmentId
+    ? resolveDepartmentScope(req, req.body.departmentId)
+    : (["hod", "faculty"].includes(req.user!.role) ? req.user!.departmentId : undefined);
+  const docs = await Question.insertMany(
+    req.body.questions.map((item: any) => ({
+      ...item,
+      published: true,
+      collegeId,
+      departmentId,
+      createdBy: req.user!.id,
+    }))
+  );
+  await audit(req, "question.bulk_create", "Question", undefined, { count: docs.length, collegeId });
+  ok(res, {
+    createdCount: docs.length,
+    questions: docs,
+    questionIds: docs.map(d => String(d._id)),
+  });
 }));
 
 r.put("/questions/:id", requireRole(...staff), validate(qSchema), ah(async (req, res) => {

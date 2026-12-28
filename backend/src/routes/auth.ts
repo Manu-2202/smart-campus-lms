@@ -133,6 +133,22 @@ r.patch("/profile", authenticate, validate(z.object({
   ok(res, u);
 }));
 
+r.patch("/theme", authenticate, validate(z.object({
+  accent: z.string().min(2).max(30),
+  surface: z.enum(["clean", "cool", "warm", "tinted"]).default("clean"),
+  mode: z.enum(["light", "dark"]).default("light"),
+  customHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+})), ah(async (req, res) => {
+  const uiTheme = {
+    accent: req.body.accent,
+    surface: req.body.surface,
+    mode: req.body.mode,
+    ...(req.body.customHex ? { customHex: req.body.customHex } : {}),
+  };
+  await User.findByIdAndUpdate(req.user!.id, { $set: { uiTheme } });
+  ok(res, { uiTheme });
+}));
+
 r.post("/change-password", authenticate, validate(z.object({ current: z.string(), next: z.string().min(10) })), ah(async (req, res) => {
   const u = await User.findById(req.user!.id).select("+passwordHash");
   if (!u || !(await argon2.verify(u.passwordHash, req.body.current))) throw new ApiError(400, "BAD_PASSWORD", "Current password is incorrect");

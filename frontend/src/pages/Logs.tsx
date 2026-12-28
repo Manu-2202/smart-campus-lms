@@ -9,6 +9,7 @@ import {
 } from "recharts";
 import { get } from "../lib/api";
 import { isSuperAdmin, useAuth } from "../lib/auth";
+import { useTheme } from "../lib/theme";
 import { DataTable, EmptyState, Modal, Page, StatusBadge, fmt } from "../components/ui";
 
 function fmtDur(sec?: number) {
@@ -69,6 +70,7 @@ function initialsOf(name?: string) {
 
 export default function Logs() {
   const { me } = useAuth();
+  const { accentHex } = useTheme();
   const sa = isSuperAdmin(me?.role);
 
   const [tab, setTab] = useState<"daily" | "employees" | "logs">("daily");
@@ -485,7 +487,7 @@ export default function Logs() {
                       contentStyle={{ fontSize: 12, borderRadius: 8 }}
                       labelFormatter={(_l, p) => p?.[0]?.payload?.fullDate || ""}
                     />
-                    <Bar dataKey="logins" name="Logins" fill="#4f46e5" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="logins" name="Logins" fill={accentHex} radius={[4, 4, 0, 0]} />
                     <Bar dataKey="minutes" name="Minutes Spent" fill="#10b981" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>

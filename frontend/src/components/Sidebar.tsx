@@ -123,7 +123,10 @@ export function Sidebar({
   };
 
   const content = (
-    <div className="flex h-full flex-col border-r border-zinc-200/80 bg-[#F4F4F5]/70 text-zinc-700 dark:border-zinc-800 dark:bg-[#0D0D10] dark:text-zinc-300">
+    <div
+      className="flex h-full flex-col border-r border-zinc-200/80 text-zinc-700 transition-colors dark:border-zinc-800 dark:text-zinc-300"
+      style={{ backgroundColor: "var(--surface-bg)" }}
+    >
       <div className={`flex h-14 items-center border-b border-zinc-200/80 px-3.5 dark:border-zinc-800 ${collapsed ? "justify-center" : "justify-between"}`}>
         <Link to="/" className="flex items-center gap-2.5 overflow-hidden" onClick={onCloseMobile}>
           <div className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-indigo-600 text-white shadow-sm">

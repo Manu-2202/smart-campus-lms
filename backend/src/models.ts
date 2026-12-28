@@ -69,6 +69,12 @@ const userSchema = new Schema({
   semester: Number,
   batch: String,
   phone: String,
+  uiTheme: {
+    accent: { type: String, default: "indigo" },
+    surface: { type: String, default: "clean" },
+    mode: { type: String, default: "light" },
+    customHex: String,
+  },
 }, T);
 userSchema.index({ collegeId: 1, role: 1, departmentId: 1 });
 userSchema.index({ collegeId: 1, rollNo: 1 }, { unique: true, partialFilterExpression: { rollNo: { $type: "string" } } });

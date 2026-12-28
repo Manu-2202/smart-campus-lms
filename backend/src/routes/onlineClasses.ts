@@ -22,6 +22,16 @@ const r = Router();
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 const RECORDINGS_DIR = path.resolve(process.cwd(), "uploads", "class-recordings");
 const firstClientOrigin = () => env.CLIENT_ORIGIN.split(",").map(s => s.trim().replace(/\/$/, "")).find(Boolean) || "";
+const resolvePublicOrigin = (req?: express.Request) => {
+  const hdrOrigin = typeof req?.headers?.origin === "string" ? req.headers.origin.trim().replace(/\/$/, "") : "";
+  if (hdrOrigin && /^https?:\/\//i.test(hdrOrigin)) return hdrOrigin;
+  const refHdr = typeof req?.headers?.referer === "string" ? req.headers.referer.trim() : "";
+  if (refHdr) {
+    try { return new URL(refHdr).origin; } catch { /* ignore */ }
+  }
+  if (env.RENDER_EXTERNAL_URL) return env.RENDER_EXTERNAL_URL.trim().replace(/\/$/, "");
+  return firstClientOrigin();
+};
 const recordingBucket = () => {
   if (!mongoose.connection.db) throw new ApiError(503, "DB_UNAVAILABLE", "Database connection unavailable");
   return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "classRecordings" });
@@ -91,7 +101,7 @@ function buildClassEmailHtml(oc: {
   const dateStr = new Date(oc.scheduledAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
   const startStr = new Date(oc.scheduledAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
   const endStr = oc.endTime ? new Date(oc.endTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "";
-  const ctaLabel = oc.isGoogleMeet ? "Join Google Meet" : "Join Live Class in LMS";
+  const ctaLabel = "Join Live Class in LMS";
   return `
     <div style="font-family:Inter,system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e4e4e7;border-radius:12px;color:#18181b">
       <div style="font-size:12px;font-weight:600;color:#4f46e5;text-transform:uppercase;letter-spacing:.05em">${esc(orgName)}</div>
@@ -105,27 +115,25 @@ function buildClassEmailHtml(oc: {
         ${oc.instructions ? `<div><strong>Instructions:</strong> ${esc(oc.instructions)}</div>` : ""}
       </div>
       <a href="${esc(oc.joinUrl)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:8px">${ctaLabel}</a>
-      <p style="margin:14px 0 0;font-size:12px;color:#71717a;word-break:break-all">Class Link: <a href="${esc(oc.joinUrl)}" style="color:#4f46e5">${esc(oc.joinUrl)}</a></p>
+      <p style="margin:14px 0 0;font-size:12px;color:#71717a;word-break:break-all">Live Classroom Link: <a href="${esc(oc.joinUrl)}" style="color:#4f46e5">${esc(oc.joinUrl)}</a></p>
     </div>
   `;
 }
 
-async function deliverClassInvitations(oc: any, recipientUsers: any[]) {
+async function deliverClassInvitations(oc: any, recipientUsers: any[], baseOrigin?: string) {
   let emailSent = 0;
   let emailSkipped = 0;
   let emailFailed = 0;
-  const origin = firstClientOrigin();
-  const lmsUrl = origin ? `${origin}/class/${oc._id}` : `/class/${oc._id}`;
-  const meetLink = oc.googleMeetUrl || oc.meetUrl;
-  const joinUrl = meetLink || lmsUrl;
-  if (!recipientUsers.length) return { emailSent, emailSkipped, emailFailed };
+  const origin = baseOrigin || resolvePublicOrigin();
+  const joinUrl = origin ? `${origin}/class/${oc._id}` : `/class/${oc._id}`;
+  if (!recipientUsers.length) return { emailSent, emailSkipped, emailFailed, joinUrl };
 
   const whenText = `${new Date(oc.scheduledAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}, ${new Date(oc.scheduledAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`;
   await Notification.insertMany(recipientUsers.map(u => ({
     collegeId: oc.collegeId?._id ?? oc.collegeId,
     user: u._id,
     title: `Online Class: ${oc.title}`,
-    body: `${oc.subject ? `${oc.subject} · ` : ""}${whenText}. Join class: ${joinUrl}`,
+    body: `${oc.subject ? `${oc.subject} · ` : ""}${whenText}. Join live class: ${joinUrl}`,
     type: "online_class",
   }))).catch(() => {});
 
@@ -133,7 +141,7 @@ async function deliverClassInvitations(oc: any, recipientUsers: any[]) {
   const subject = `Online Class Invitation: ${oc.title}`;
   if (mailProvider() === "none") {
     emailSkipped = recipientUsers.length;
-    return { emailSent, emailSkipped, emailFailed };
+    return { emailSent, emailSkipped, emailFailed, joinUrl };
   }
 
   const html = buildClassEmailHtml({
@@ -145,7 +153,7 @@ async function deliverClassInvitations(oc: any, recipientUsers: any[]) {
     scheduledAt: oc.scheduledAt,
     endTime: oc.endTime,
     joinUrl,
-    isGoogleMeet: !!meetLink,
+    isGoogleMeet: false,
   }, orgName);
 
   for (const u of recipientUsers) {
@@ -469,7 +477,7 @@ r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) =
     if (notifyUsers && g.users.length) {
       const popForMail = await OnlineClass.findById(oc._id).populate("collegeId", "name code");
       // Send invitation emails asynchronously so creating the LMS class never hangs or times out
-      void deliverClassInvitations(popForMail, g.users).catch(() => {});
+      void deliverClassInvitations(popForMail, g.users, resolvePublicOrigin(req)).catch(() => {});
     }
     emitCollege(String(g.cid), "online_class:created", { id: String(oc._id), title: oc.title });
   }
@@ -621,12 +629,13 @@ r.post("/:id/enroll", requireRole(...staff), validate(z.object({
 }));
 
 r.post("/:id/share-email", requireRole(...staff), validate(z.object({ studentIds: z.array(z.string()).optional() }).default({})), ah(async (req, res) => {
-  const oc = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } })
+  const rawOc = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } });
+  verifyResourceOwnership(req.user!, rawOc, { requireDeptMatch: false });
+  const oc = await OnlineClass.findById(rawOc!._id)
     .populate("collegeId", "name code")
     .populate("assignedUsers", "_id name email");
-  verifyResourceOwnership(req.user!, oc, { requireDeptMatch: false });
-  const joinUrl = oc!.googleMeetUrl || oc!.meetUrl;
-  if (!joinUrl) throw new ApiError(400, "NO_MEET_LINK", "This online class does not have a Google Meet link.");
+  const origin = resolvePublicOrigin(req);
+  const joinUrl = origin ? `${origin}/class/${String(oc!._id)}` : `/class/${String(oc!._id)}`;
 
   let recipients: any[] = [];
   if (req.body.studentIds?.length) {
@@ -648,9 +657,9 @@ r.post("/:id/share-email", requireRole(...staff), validate(z.object({ studentIds
     }).select("_id name email");
   }
 
-  const stats = await deliverClassInvitations(oc, recipients);
+  const stats = await deliverClassInvitations(oc, recipients, origin);
   await audit(req, "online_class.share_email", "OnlineClass", req.params.id, { recipients: recipients.length, ...stats });
-  ok(res, { recipients: recipients.length, googleMeetUrl: joinUrl, ...stats });
+  ok(res, { recipients: recipients.length, classUrl: joinUrl, ...stats });
 }));
 
 r.delete("/:id", requireRole(...staff), ah(async (req, res) => {

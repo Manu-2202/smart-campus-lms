@@ -567,6 +567,11 @@ test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel,
   assert.ok(stuBPubOk.json.data.some((x: any) => String(x._id) === ocId));
   assert.equal((await stuB1.req("GET", `/api/online-classes/${ocId}/recording/${recId}`)).status, 200);
 
+  // Email invitation sharing uses the LMS website classroom link (does NOT require a Google Meet link)
+  const shareRes = await admA.req("POST", `/api/online-classes/${ocId}/share-email`, {});
+  assert.equal(shareRes.status, 200);
+  assert.ok(String(shareRes.json.data.classUrl).endsWith(`/class/${ocId}`));
+
   const cancelRes = await admA.req("PATCH", `/api/online-classes/${ocId}/cancel`, {});
   assert.equal(cancelRes.status, 200);
   assert.equal(cancelRes.json.data.status, "cancelled");

@@ -283,24 +283,24 @@ export default function OnlineClasses() {
     }
   };
 
-  const copyMeetUrl = async (url: string) => {
+  const copyClassLink = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
-      toast.success("Google Meet link copied", url);
+      toast.success("Class link copied", url);
     } catch {
-      toast.info("Copy Google Meet link", url);
+      toast.info("Copy Class link", url);
     }
   };
 
   const shareInviteText = async (c: any) => {
-    const url = meetUrlOf(c);
+    const url = lmsClassUrlOf(c);
     const text = [
       `Online Class: ${c.title}`,
       c.subject ? `Subject: ${c.subject}` : "",
       c.instructorName ? `Instructor: ${c.instructorName}` : "",
       `Date: ${fmtDate(c.scheduledAt)}`,
       `Time: ${fmtTime(c.scheduledAt)}${c.endTime ? ` – ${fmtTime(c.endTime)}` : ""}`,
-      url ? `Google Meet Link: ${url}` : "",
+      `Join Live Class: ${url}`,
     ].filter(Boolean).join("\n");
     try {
       await navigator.clipboard.writeText(text);
@@ -444,7 +444,7 @@ export default function OnlineClasses() {
         endTime: endDt.toISOString(),
         status: editClass.status,
       }, "PATCH");
-      toast.success("Class updated", "Changes saved and synced with the existing Google Meet event.");
+      toast.success("Class updated", "Changes saved and synced.");
       setEditClass(null);
       qc.invalidateQueries({ queryKey: ["online-classes"] });
       qc.invalidateQueries({ queryKey: ["online-classes-dashboard"] });
@@ -672,8 +672,8 @@ export default function OnlineClasses() {
       title="Online Classes"
       subtitle={
         staff
-          ? "Schedule Google Meet classes, manage student enrollments, and monitor class status"
-          : "View your enrolled online classes and join live Google Meet sessions"
+          ? "Schedule live LMS classes, manage student enrollments, auto-record lectures, and monitor class status"
+          : "View your enrolled online classes, join live LMS classrooms, and watch recorded lectures"
       }
       actions={
         <div className="flex flex-wrap items-center gap-2">
@@ -1011,7 +1011,7 @@ export default function OnlineClasses() {
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">Create New Online Class</h2>
-                <p className="text-xs text-zinc-500">Creates a Google Calendar conference and shares the Google Meet link with enrolled students.</p>
+                <p className="text-xs text-zinc-500">Creates a live LMS classroom with automatic lecture recording and sends invitations to enrolled students.</p>
               </div>
             </div>
             {renderCreateForm(false)}
@@ -1208,7 +1208,7 @@ export default function OnlineClasses() {
                           </Link>
                           <button
                             type="button"
-                            onClick={() => copyMeetUrl(extUrl || lmsClassUrlOf(c))}
+                            onClick={() => copyClassLink(lmsClassUrlOf(c))}
                             className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800"
                             title="Copy Classroom Link"
                           >
@@ -1284,7 +1284,7 @@ export default function OnlineClasses() {
                               }] : []),
                               { label: "Edit Class", onClick: () => openEditModal(c) },
                               { label: "Manage Students", onClick: () => openEnrollModal(c) },
-                              { label: "Copy Class Link", onClick: () => copyMeetUrl(url || lmsClassUrlOf(c)) },
+                              { label: "Copy Class Link", onClick: () => copyClassLink(lmsClassUrlOf(c)) },
                               { label: "Share Class", onClick: () => shareInviteText(c) },
                               ...(!closed ? [{
                                 label: sendingId === c._id ? "Sending…" : "Send Email Invitation",
@@ -1580,7 +1580,7 @@ export default function OnlineClasses() {
               <Link to={`/class/${successClass._id}`} className="btn text-xs">
                 <Video size={13} /> Launch LMS Class
               </Link>
-              <button type="button" className="btn-ghost text-xs" onClick={() => copyMeetUrl(meetUrlOf(successClass) || lmsClassUrlOf(successClass))}>
+              <button type="button" className="btn-ghost text-xs" onClick={() => copyClassLink(lmsClassUrlOf(successClass))}>
                 <Copy size={13} /> Copy Class Link
               </button>
               <button
@@ -1657,23 +1657,15 @@ export default function OnlineClasses() {
             )}
 
             <div className="space-y-2 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
-              <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">LMS Live Classroom &amp; Links</div>
+              <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">LMS Live Classroom Link</div>
               <div className="truncate font-mono text-xs text-zinc-800 dark:text-zinc-200">{lmsClassUrlOf(viewClass)}</div>
-              {meetUrlOf(viewClass) && (
-                <div className="truncate font-mono text-[11px] text-zinc-500">Google Meet: {meetUrlOf(viewClass)}</div>
-              )}
               <div className="flex flex-wrap gap-2 pt-1">
                 {viewClass.status !== "cancelled" && viewClass.status !== "completed" && (
                   <Link to={`/class/${viewClass._id}`} className="btn !py-1.5 text-xs">
                     <Video size={12} /> {staff ? "Launch Class in LMS" : "Join Class in LMS"}
                   </Link>
                 )}
-                {meetUrlOf(viewClass) && viewClass.status !== "cancelled" && viewClass.status !== "completed" && (
-                  <a href={meetUrlOf(viewClass)} target="_blank" rel="noopener noreferrer" className="btn-ghost !py-1.5 text-xs">
-                    <ExternalLink size={12} /> Google Meet
-                  </a>
-                )}
-                <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => copyMeetUrl(meetUrlOf(viewClass) || lmsClassUrlOf(viewClass))}>
+                <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => copyClassLink(lmsClassUrlOf(viewClass))}>
                   <Copy size={12} /> Copy Link
                 </button>
                 {staff && (

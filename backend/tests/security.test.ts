@@ -494,7 +494,7 @@ test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel,
     "POST",
     `/api/online-classes/${ocId}/recording?durationSec=42&filename=lecture.webm`,
     undefined,
-    { buf: Buffer.from("WEBM_MOCK_RECORDING_BYTES"), type: "video/webm" }
+    { buf: Buffer.from("WEBM_MOCK_RECORDING_BYTES"), type: "video/webm;codecs=vp8,opus" }
   );
   assert.equal(recUp.status, 200);
   const recId = recUp.json.data.recording._id;

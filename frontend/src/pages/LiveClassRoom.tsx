@@ -138,13 +138,18 @@ export default function LiveClassRoom() {
 
     const blob = await new Promise<Blob>(resolve => {
       if (rec.state === "inactive") {
-        resolve(new Blob(recChunksRef.current, { type: rec.mimeType || "video/webm" }));
+        resolve(new Blob(recChunksRef.current, { type: "video/webm" }));
         return;
       }
       rec.onstop = () => {
-        resolve(new Blob(recChunksRef.current, { type: rec.mimeType || "video/webm" }));
+        resolve(new Blob(recChunksRef.current, { type: "video/webm" }));
       };
-      try { rec.stop(); } catch { resolve(new Blob(recChunksRef.current, { type: "video/webm" })); }
+      try {
+        try { rec.requestData(); } catch { /* ignore */ }
+        rec.stop();
+      } catch {
+        resolve(new Blob(recChunksRef.current, { type: "video/webm" }));
+      }
     });
 
     try { await recAudioCtxRef.current?.close(); } catch { /* ignore */ }
@@ -153,13 +158,13 @@ export default function LiveClassRoom() {
     recScreenVideoElRef.current = null;
     recCanvasRef.current = null;
 
-    if (!blob || blob.size < 512) return false;
+    if (!blob || blob.size === 0) return false;
 
     const durationSec = Math.max(1, Math.round((Date.now() - recStartTsRef.current) / 1000));
     const safeTitle = String(cls?.title || "class-recording").replace(/[^\w.\- ]/g, "_").trim() || "class-recording";
     setSavingRec(true);
     try {
-      const file = new File([blob], `${safeTitle}.webm`, { type: blob.type || "video/webm" });
+      const file = new File([blob], `${safeTitle}.webm`, { type: "video/webm" });
       await uploadRaw(
         `/online-classes/${classId}/recording?durationSec=${durationSec}&filename=${encodeURIComponent(`${safeTitle}.webm`)}`,
         file
@@ -287,6 +292,7 @@ export default function LiveClassRoom() {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const audioCtx = new AudioCtx();
+          if (audioCtx.state === "suspended") void audioCtx.resume().catch(() => {});
           recAudioCtxRef.current = audioCtx;
           const dest = audioCtx.createMediaStreamDestination();
           if (localStreamRef.current && localStreamRef.current.getAudioTracks().length > 0) {

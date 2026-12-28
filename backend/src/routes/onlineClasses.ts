@@ -628,7 +628,7 @@ r.delete("/:id", requireRole(...staff), ah(async (req, res) => {
 }));
 
 // Auto-save / upload live class recording (.webm / .mp4 / .mkv)
-r.post("/:id/recording", requireRole(...staff), express.raw({ type: "*/*", limit: "200mb" }), ah(async (req, res) => {
+r.post("/:id/recording", requireRole(...staff), express.raw({ type: () => true, limit: "200mb" }), ah(async (req, res) => {
   const existing = await OnlineClass.findOne({ _id: req.params.id, deletedAt: { $exists: false } });
   verifyResourceOwnership(req.user!, existing, { requireDeptMatch: false });
 

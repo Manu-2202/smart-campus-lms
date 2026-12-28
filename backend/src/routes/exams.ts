@@ -57,7 +57,7 @@ r.post("/questions", requireRole(...staff), validate(qSchema), ah(async (req, re
   ok(res, q);
 }));
 
-r.post("/extract-questions", requireRole(...staff), express.raw({ type: "*/*", limit: "25mb" }), ah(async (req, res) => {
+r.post("/extract-questions", requireRole(...staff), express.raw({ type: () => true, limit: "25mb" }), ah(async (req, res) => {
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   if (!buf.length) throw new ApiError(400, "INVALID_DOCUMENT", "Invalid document");
   const fileName = path.basename(String(req.query.filename || "questions.txt"));

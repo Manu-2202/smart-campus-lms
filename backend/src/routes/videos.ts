@@ -36,7 +36,7 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 // Upload file (allowed for staff materials/assignments, and students for assignment submissions)
-r.post("/materials/upload", express.raw({ type: "*/*", limit: "25mb" }), ah(async (req, res) => {
+r.post("/materials/upload", express.raw({ type: () => true, limit: "25mb" }), ah(async (req, res) => {
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   if (!buf.length) throw new ApiError(400, "EMPTY_FILE", "Uploaded file is empty");
   const mod = String(req.query.module || "video_material");

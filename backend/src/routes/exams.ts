@@ -194,7 +194,7 @@ const eSchema = z.object({
   semester: z.number().optional(),
   startTime: z.coerce.date(),
   endTime: z.coerce.date(),
-  durationMin: z.number().int().min(1),
+  durationMin: z.number().int().min(1).optional(),
   totalMarks: z.number().optional(),
   passMarks: z.number().default(0),
   negativeMarking: z.number().min(0).max(1).default(0),
@@ -252,7 +252,8 @@ r.post("/", requireRole(...staff), validate(eSchema), ah(async (req, res) => {
   }
   const eligible = await validateStudents(req.body.eligibleStudents, collegeId, ["hod", "faculty"].includes(req.user!.role) ? departmentId : undefined);
   const policy = { ...(req.body.policy ?? {}), requireScreen: false };
-  const e = await Exam.create({ ...req.body, policy, totalMarks, collegeId, departmentId, eligibleStudents: eligible, createdBy: req.user!.id });
+  const computedDurationMin = Math.max(1, Math.round((req.body.endTime.getTime() - req.body.startTime.getTime()) / 60000));
+  const e = await Exam.create({ ...req.body, durationMin: computedDurationMin, policy, totalMarks, collegeId, departmentId, eligibleStudents: eligible, createdBy: req.user!.id });
   if (e.published && eligible.length) await notifyAssigned(e.title, collegeId, eligible);
   await audit(req, "exam.create", "Exam", String(e._id), { collegeId, departmentId, totalMarks });
   ok(res, e);
@@ -274,7 +275,8 @@ r.put("/:id", requireRole(...staff), validate(eSchema), ah(async (req, res) => {
   }
   const prev = new Set(ex!.eligibleStudents.map(String));
   const eligible = await validateStudents(req.body.eligibleStudents, String(ex!.collegeId), ["hod", "faculty"].includes(req.user!.role) ? req.user!.departmentId : undefined);
-  const body = { ...req.body, totalMarks, policy: { ...(req.body.policy ?? {}), requireScreen: false } }; delete body.collegeId;
+  const computedDurationMin = Math.max(1, Math.round((req.body.endTime.getTime() - req.body.startTime.getTime()) / 60000));
+  const body = { ...req.body, durationMin: computedDurationMin, totalMarks, policy: { ...(req.body.policy ?? {}), requireScreen: false } }; delete body.collegeId;
   if (req.user!.role === "hod" || req.user!.role === "faculty") delete body.departmentId;
   Object.assign(ex!, body, { eligibleStudents: eligible });
   await ex!.save();
@@ -457,7 +459,7 @@ r.post("/:id/start", requirePermission("exam:take"), validate(z.object({ consent
   if (exam!.shuffleQuestions) order = shuffle(order);
   const optionOrder: Record<string, string[]> = {};
   for (const q of qs) if (q.options?.length) optionOrder[String(q._id)] = exam!.shuffleOptions && q.type !== "truefalse" ? shuffle(q.options.map(o => o.id!)) : q.options.map(o => o.id!);
-  const deadlineAt = new Date(Math.min(now.getTime() + exam!.durationMin * 60000, exam!.endTime.getTime()));
+  const deadlineAt = exam!.endTime;
 
   try {
     const a = await Attempt.create({
@@ -492,8 +494,13 @@ async function ownAttempt(req: any) {
 
 r.get("/attempts/:attemptId", requirePermission("exam:take"), ah(async (req, res) => {
   let a = await ownAttempt(req);
-  if (a.status === "in_progress" && a.deadlineAt! < new Date()) { await finalizeAttempt(String(a._id), "auto_submitted"); a = (await Attempt.findById(a._id))!; }
-  const exam = await Exam.findById(a.exam).select("title mode durationMin policy allowBackNavigation totalMarks");
+  const examMeta = await Exam.findById(a.exam).select("title mode startTime endTime durationMin policy allowBackNavigation totalMarks");
+  const nowCheck = new Date();
+  if (a.status === "in_progress" && ((a.deadlineAt && a.deadlineAt <= nowCheck) || (examMeta?.endTime && examMeta.endTime <= nowCheck))) {
+    await finalizeAttempt(String(a._id), "auto_submitted");
+    a = (await Attempt.findById(a._id))!;
+  }
+  const exam = examMeta;
   if (a.status !== "in_progress") return ok(res, { status: a.status, submittedAt: a.submittedAt, terminationReason: a.terminationReason, mobileDetected: a.mobileDetected, serverNow: Date.now() });
   const qs = await Question.find({ _id: { $in: a.questionOrder }, collegeId: a.collegeId });
   const qm = new Map(qs.map(q => [String(q._id), q]));
@@ -510,7 +517,12 @@ r.get("/attempts/:attemptId", requirePermission("exam:take"), ah(async (req, res
 r.put("/attempts/:attemptId/answers/:questionId", requirePermission("exam:take"), validate(z.object({ value: z.any().optional(), marked: z.boolean().optional(), seq: z.number().int().min(0) })), ah(async (req, res) => {
   const a = await ownAttempt(req);
   if (a.status !== "in_progress") throw new ApiError(409, "FINAL", "Attempt already submitted");
-  if (a.deadlineAt! < new Date()) { await finalizeAttempt(String(a._id), "auto_submitted"); throw new ApiError(409, "TIME_UP", "Time is up; your answers were submitted"); }
+  const examEnd = await Exam.findById(a.exam).select("endTime").lean();
+  const nowDt = new Date();
+  if ((a.deadlineAt && a.deadlineAt <= nowDt) || (examEnd?.endTime && examEnd.endTime <= nowDt)) {
+    await finalizeAttempt(String(a._id), "auto_submitted");
+    throw new ApiError(409, "TIME_UP", "Time is up; your answers were submitted");
+  }
   if (!a.questionOrder.some(q => String(q) === req.params.questionId)) throw new ApiError(400, "BAD_QUESTION", "Question not part of this attempt");
   const { value, marked, seq } = req.body;
   const set: any = { seq, collegeId: a.collegeId }; if ("value" in req.body) set.value = value; if (marked !== undefined) set.marked = marked;

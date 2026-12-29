@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { io } from "socket.io-client";
 import { Wifi, WifiOff, Flag, Camera, Mic, Maximize2, ShieldAlert, Clock, CheckCircle2 } from "lucide-react";
 import { get, send } from "../lib/api";
 import CodeQuestion from "../components/CodeQuestion";
@@ -39,6 +40,7 @@ export default function ExamRoom() {
   const [mediaErr, setMediaErr] = useState("");
   const lastSwitch = useRef(0);
   const mobileHandled = useRef(false);
+  const autoSubmittedRef = useRef(false);
   const seq = useRef<Record<string, number>>({});
   const dirty = useRef<Set<string>>(new Set());
   const timers = useRef<Record<string, any>>({});
@@ -82,7 +84,28 @@ export default function ExamRoom() {
     return () => clearInterval(t);
   }, []);
 
-  const remaining = st ? Math.max(0, Math.floor((new Date(st.deadlineAt).getTime() - (now + offset)) / 1000)) : 0;
+  // Listen for server-side auto-close / finalization at exact exam End Time
+  useEffect(() => {
+    if (done) return;
+    const sock = io({ withCredentials: true, transports: ["websocket", "polling"] });
+    sock.on("attempt:final", (d: any) => {
+      if (String(d?.attemptId) === String(attemptId)) {
+        stopMedia();
+        setConfirmSubmit(false);
+        if (d?.terminationReason) setTermReason(d.terminationReason);
+        setDone(d?.status || "auto_submitted");
+      }
+    });
+    return () => { sock.disconnect(); };
+  }, [attemptId, done, stopMedia]);
+
+  const effectiveDeadline = st
+    ? Math.min(
+        new Date(st.deadlineAt).getTime(),
+        st.exam?.endTime ? new Date(st.exam.endTime).getTime() : Infinity
+      )
+    : 0;
+  const remaining = st ? Math.max(0, Math.floor((effectiveDeadline - (now + offset)) / 1000)) : 0;
 
   const doSubmit = useCallback(async () => {
     setSubmitting(true);
@@ -93,14 +116,19 @@ export default function ExamRoom() {
       setConfirmSubmit(false);
       setDone(r.status);
     } catch (e: any) {
-      if (e.status === 409) { stopMedia(); setConfirmSubmit(false); setDone("submitted"); }
+      if (e.status === 409) { stopMedia(); setConfirmSubmit(false); setDone("auto_submitted"); }
       else setErr(e.message);
     } finally {
       setSubmitting(false);
     }
   }, [attemptId, stopMedia]); // eslint-disable-line
 
-  useEffect(() => { if (st && remaining === 0 && !done && !mobileAlertOnce) doSubmit(); }, [remaining, st, done, mobileAlertOnce, doSubmit]);
+  useEffect(() => {
+    if (st && remaining === 0 && !done && !mobileAlertOnce && !autoSubmittedRef.current) {
+      autoSubmittedRef.current = true;
+      void doSubmit();
+    }
+  }, [remaining, st, done, mobileAlertOnce, doSubmit]);
   useEffect(() => { if (!st || done) return; const t = setInterval(load, 60_000); return () => clearInterval(t); }, [st, done, load]);
 
   async function save(qid: string) {

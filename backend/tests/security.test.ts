@@ -243,6 +243,8 @@ test("Proctoring: Webcam/Mic consent, disconnect/multiple_faces tracking, NO scr
   });
   assert.equal(created.status, 200);
   const monExamId = created.json.data._id;
+  // Server derives durationMin strictly from (endTime - startTime)
+  assert.equal(created.json.data.durationMin, 61);
   assert.equal(created.json.data.policy.requireScreen, false);
   assert.equal(created.json.data.policy.requireCamera, true);
   assert.equal(created.json.data.policy.requireMic, true);

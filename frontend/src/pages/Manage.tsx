@@ -23,6 +23,14 @@ const toLocalInput = (d?: string) => {
   return new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 
+const calcDurationMin = (startStr?: string, endStr?: string): number | null => {
+  if (!startStr || !endStr) return null;
+  const s = new Date(startStr).getTime();
+  const e = new Date(endStr).getTime();
+  if (Number.isNaN(s) || Number.isNaN(e) || e <= s) return null;
+  return Math.max(1, Math.round((e - s) / 60000));
+};
+
 function MarksCell({ q, onErr }: { q: any; onErr: (msg: string) => void }) {
   const qc = useQueryClient();
   const [val, setVal] = useState(String(q.marks ?? 1));
@@ -307,6 +315,7 @@ function ExamWizardSection({
 
   const save = async (publishFlag?: boolean) => {
     if (!validateStep1()) { setStep(1); return; }
+    const computedDuration = calcDurationMin(f.startTime, f.endTime) ?? Number(f.durationMin);
     const finalTotalTarget = f.questions.length > 0 && targetTotalMarks > 0 ? targetTotalMarks : totalSelectedMarks;
     if (f.questions.length > 0 && Number(f.passMarks || 0) > finalTotalTarget) {
       toast.warning("Invalid pass marks", `Pass marks (${f.passMarks}) cannot exceed total marks (${finalTotalTarget}).`);
@@ -323,7 +332,7 @@ function ExamWizardSection({
         description: f.description?.trim() || undefined,
         startTime: new Date(f.startTime).toISOString(),
         endTime: new Date(f.endTime).toISOString(),
-        durationMin: Number(f.durationMin),
+        durationMin: computedDuration,
         totalMarks: finalTotalTarget,
         passMarks: Number(f.passMarks || 0),
         negativeMarking: Number(f.negativeMarking || 0),
@@ -434,7 +443,19 @@ function ExamWizardSection({
               key: "status",
               label: "Status",
               sortValue: (ex: any) => (ex.published ? 1 : 0),
-              render: (ex: any) => <StatusBadge label={ex.published ? "Published" : "Draft"} tone={ex.published ? "success" : "warning"} />,
+              render: (ex: any) => {
+                const ts = Date.now();
+                const sTs = new Date(ex.startTime).getTime();
+                const eTs = new Date(ex.endTime).getTime();
+                const schedLabel = ts >= eTs ? "Closed" : ts >= sTs ? "Live" : "Upcoming";
+                const schedTone = ts >= eTs ? "neutral" : ts >= sTs ? "indigo" : "info";
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge label={ex.published ? "Published" : "Draft"} tone={ex.published ? "success" : "warning"} />
+                    {ex.published && <StatusBadge label={schedLabel} tone={schedTone as any} />}
+                  </div>
+                );
+              },
             },
             {
               key: "actions",
@@ -510,9 +531,43 @@ function ExamWizardSection({
               <textarea className="input h-20" placeholder="Syllabus scope, allowed calculators, instructions…" value={f.description} onChange={e => setF((p: any) => ({ ...p, description: e.target.value }))} />
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <FormInput label="Window Start *" type="datetime-local" value={f.startTime} onChange={e => setF((p: any) => ({ ...p, startTime: e.target.value }))} />
-              <FormInput label="Window End *" type="datetime-local" value={f.endTime} onChange={e => setF((p: any) => ({ ...p, endTime: e.target.value }))} />
-              <FormInput label="Duration (minutes) *" type="number" min={5} value={f.durationMin} onChange={e => setF((p: any) => ({ ...p, durationMin: e.target.value }))} />
+              <FormInput
+                label="Window Start *"
+                type="datetime-local"
+                value={f.startTime}
+                onChange={e => {
+                  const nextStart = e.target.value;
+                  setF((p: any) => ({
+                    ...p,
+                    startTime: nextStart,
+                    durationMin: calcDurationMin(nextStart, p.endTime) ?? p.durationMin,
+                  }));
+                }}
+              />
+              <FormInput
+                label="Window End *"
+                type="datetime-local"
+                value={f.endTime}
+                onChange={e => {
+                  const nextEnd = e.target.value;
+                  setF((p: any) => ({
+                    ...p,
+                    endTime: nextEnd,
+                    durationMin: calcDurationMin(p.startTime, nextEnd) ?? p.durationMin,
+                  }));
+                }}
+              />
+              <div>
+                <FormInput
+                  label="Duration (End − Start, min) *"
+                  type="number"
+                  min={1}
+                  readOnly
+                  value={calcDurationMin(f.startTime, f.endTime) ?? f.durationMin}
+                  onChange={() => {}}
+                />
+                <div className="mt-1 text-[11px] text-zinc-500">Auto-calculated: End Time − Start Time</div>
+              </div>
               <FormInput label="Total Marks *" type="number" min={1} value={f.totalMarks} onChange={e => setF((p: any) => ({ ...p, totalMarks: e.target.value }))} />
               <FormInput label="Pass Marks" type="number" min={0} value={f.passMarks} onChange={e => setF((p: any) => ({ ...p, passMarks: e.target.value }))} />
               <FormInput label="Negative Marking (0–1)" type="number" step="0.05" min={0} max={1} value={f.negativeMarking} onChange={e => setF((p: any) => ({ ...p, negativeMarking: e.target.value }))} />

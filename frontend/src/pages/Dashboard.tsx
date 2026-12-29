@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   AlertTriangle, Calendar, CheckCircle2, ExternalLink,
@@ -41,8 +41,34 @@ export default function Dashboard() {
   const interviews = useQuery({ queryKey: ["dash-interviews", collegeId || "all"], queryFn: () => get("/interviews", cf) });
   const events = useQuery({ queryKey: ["dash-events", collegeId || "all"], queryFn: () => get("/proctoring/events", { ...(cf ?? {}), pageSize: 50 }), enabled: staff });
   const recentUsers = useQuery({ queryKey: ["dash-users", collegeId || "all"], queryFn: () => get("/admin/users", { role: "student", ...(cf ?? {}), pageSize: 6 }), enabled: staff });
-  const myExams = useQuery({ queryKey: ["my-exams"], queryFn: () => get("/examinations/available"), enabled: me?.role === "student" });
+  const myExams = useQuery({ queryKey: ["my-exams"], queryFn: () => get("/examinations/available"), enabled: me?.role === "student", refetchInterval: 10_000 });
   const myOnlineClasses = useQuery({ queryKey: ["my-online-classes"], queryFn: () => get("/online-classes"), enabled: me?.role === "student", refetchInterval: 15_000 });
+  const [dashNow, setDashNow] = useState(Date.now());
+  const startedExamRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (me?.role !== "student") return;
+    const iv = setInterval(() => setDashNow(Date.now()), 1000);
+    return () => clearInterval(iv);
+  }, [me?.role]);
+
+  const examOffset = useMemo(() => {
+    const sNow = (myExams.data as any[])?.[0]?.serverNow;
+    return typeof sNow === "number" ? sNow - Date.now() : 0;
+  }, [myExams.data]);
+
+  useEffect(() => {
+    if (me?.role !== "student" || !Array.isArray(myExams.data)) return;
+    const ts = dashNow + examOffset;
+    for (const e of myExams.data as any[]) {
+      const sTs = new Date(e.startTime).getTime();
+      const eTs = new Date(e.endTime).getTime();
+      if (ts >= sTs && ts < eTs && ts - sTs <= 5000 && !startedExamRef.current.has(String(e._id))) {
+        startedExamRef.current.add(String(e._id));
+        toast.success("Examination started", `"${e.title}" is now live — click Start Exam.`);
+      }
+    }
+  }, [dashNow, examOffset, myExams.data, me?.role, toast]);
 
   const analytics = useMemo(() => {
     const sessList: any[] = sessions.data ?? [];
@@ -478,19 +504,29 @@ export default function Dashboard() {
           {!presentExams.length ? <EmptyState text="No examinations assigned right now" /> : (
             <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
               {presentExams.map((e: any) => {
-                const ts = Date.now(), live = new Date(e.startTime).getTime() <= ts && ts < new Date(e.endTime).getTime();
+                const ts = dashNow + examOffset;
+                const sTs = new Date(e.startTime).getTime();
+                const eTs = new Date(e.endTime).getTime();
+                const live = sTs <= ts && ts < eTs;
+                const ended = ts >= eTs;
+                const secUntilStart = !live && !ended ? Math.max(0, Math.ceil((sTs - ts) / 1000)) : 0;
+                const mm = String(Math.floor(secUntilStart / 60)).padStart(2, "0");
+                const ss = String(secUntilStart % 60).padStart(2, "0");
                 return (
                   <div key={e._id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 font-semibold text-sm text-zinc-900 dark:text-white">
                         <span>{e.title}</span>
-                        <StatusBadge label={e.terminated ? "Terminated" : live ? "Live" : "Scheduled"} tone={e.terminated ? "danger" : live ? "success" : "info"} />
+                        <StatusBadge
+                          label={e.terminated ? "Terminated" : ended ? "Closed" : live ? "Live" : `Starts in ${mm}:${ss}`}
+                          tone={e.terminated ? "danger" : ended ? "neutral" : live ? "success" : "info"}
+                        />
                       </div>
                       <div className="text-zinc-500">{fmt(e.startTime)} → {fmt(e.endTime)} · {e.durationMin}m</div>
                       {e.terminated && <div className="font-medium text-red-600">{e.terminationReason || "Terminated"}</div>}
                     </div>
                     <button className="btn text-xs" disabled={e.terminated || !live || (e.attemptsUsed >= e.maxAttempts && !e.activeAttemptId)} onClick={() => startExam(e)}>
-                      {e.terminated ? "Blocked" : e.activeAttemptId ? "Resume" : live ? "Start Exam" : "Scheduled"}
+                      {e.terminated ? "Blocked" : ended ? "Closed" : e.activeAttemptId ? "Resume" : live ? "Start Exam" : "Scheduled"}
                     </button>
                   </div>
                 );

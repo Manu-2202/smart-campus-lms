@@ -121,10 +121,19 @@ export async function finalizeAttempt(
 export function startSweeper() {
   setInterval(async () => {
     try {
-      const overdue = await Attempt.find({ status: "in_progress", deadlineAt: { $lt: new Date() } }).select("_id").limit(200);
+      const now = new Date();
+      const endedExams = await Exam.find({ endTime: { $lte: now }, deletedAt: { $exists: false } }).select("_id").limit(200);
+      const endedIds = endedExams.map(e => e._id);
+      const overdue = await Attempt.find({
+        status: "in_progress",
+        $or: [
+          { deadlineAt: { $lte: now } },
+          ...(endedIds.length ? [{ exam: { $in: endedIds } }] : []),
+        ],
+      }).select("_id").limit(200);
       for (const a of overdue) await finalizeAttempt(String(a._id), "auto_submitted");
     } catch (e) { console.error("sweeper", e); }
-  }, 15_000).unref();
+  }, 5_000).unref();
 }
 
 export function sanitizeQuestion(q: any, order?: string[]) {

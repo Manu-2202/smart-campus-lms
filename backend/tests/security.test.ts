@@ -395,18 +395,18 @@ test("Virtual Interview: Schedule, Join, Identity Verification, Evaluation, Mobi
   assert.equal(gStat.json.data.clientSecret, undefined);
   assert.equal(gStat.json.data.refreshToken, undefined);
 
-  if (!gStat.json.data.configured) {
-    const gFail = await admA.req("POST", "/api/interviews", {
-      title: "Google Meet Test",
-      candidateName: "External Candidate",
-      candidateEmail: "ext@example.com",
-      scheduledAt: schedStart,
-      endTime: schedEnd,
-      createGoogleMeet: true,
-    });
-    assert.equal(gFail.status, 503);
-    assert.equal(gFail.json.error.code, "GOOGLE_NOT_CONFIGURED");
-  }
+  // Virtual interviews always use the built-in LMS room cleanly even if createGoogleMeet: true is sent without Google OAuth
+  const lmsOnlyRes = await admA.req("POST", "/api/interviews", {
+    title: "Built-In LMS Room Test",
+    candidateName: "External Candidate",
+    candidateEmail: "ext@example.com",
+    scheduledAt: schedStart,
+    endTime: schedEnd,
+    createGoogleMeet: true,
+  });
+  assert.equal(lmsOnlyRes.status, 200);
+  assert.equal(lmsOnlyRes.json.data.googleEventId, undefined);
+  assert.equal(lmsOnlyRes.json.data.googleMeetUrl, undefined);
 
   // Interview cancellation and cross-college email-share tenant isolation
   const iv3Res = await admA.req("POST", "/api/interviews", {

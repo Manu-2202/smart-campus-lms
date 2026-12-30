@@ -11,7 +11,6 @@ import { emitInterview, emitMonitor, emitUser } from "../lib/sockets.js";
 import {
   buildGoogleOAuthUrl,
   cancelGoogleCalendarEvent,
-  createGoogleMeetEvent,
   exchangeGoogleOAuthCode,
   getGoogleMeetConfigStatus,
 } from "../services/googleMeet.js";
@@ -158,7 +157,7 @@ r.get("/", ah(async (req, res) => {
 
 r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) => {
   let collegeId = resolveCollegeScope(req, req.body.collegeId);
-  const { title, description, candidateId, scheduledAt, endTime, createGoogleMeet, idempotencyKey } = req.body;
+  const { title, description, candidateId, scheduledAt, endTime, idempotencyKey } = req.body;
   const durationMin = req.body.durationMin || Math.max(5, Math.round((endTime.getTime() - scheduledAt.getTime()) / 60000));
   const interviewerId = req.body.interviewerId || req.user!.id;
 
@@ -203,21 +202,9 @@ r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) =
     throw new ApiError(400, "CANDIDATE_REQUIRED", "Candidate name and valid email address are required");
   }
 
-  let googleEventId: string | undefined;
-  let googleMeetUrl: string | undefined;
-  if (createGoogleMeet) {
-    const meet = await createGoogleMeetEvent({
-      title: title.trim(),
-      description: description?.trim(),
-      candidateName,
-      candidateEmail,
-      startTime: scheduledAt,
-      endTime,
-      requestId: idempotencyKey || crypto.randomUUID(),
-    });
-    googleEventId = meet.googleEventId;
-    googleMeetUrl = meet.googleMeetUrl;
-  }
+  // Virtual interviews always use the built-in Smart Campus LMS room (no external Google OAuth dependency).
+  const googleEventId: string | undefined = undefined;
+  const googleMeetUrl: string | undefined = undefined;
 
   const iv = await Interview.create({
     collegeId,
@@ -249,11 +236,11 @@ r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) =
     }).catch(() => {});
   }
 
-  await audit(req, createGoogleMeet ? "interview.create_google_meet" : "interview.create", "Interview", String(iv._id), {
+  await audit(req, "interview.create", "Interview", String(iv._id), {
     candidateId: cand ? String(cand._id) : undefined,
     candidateEmail,
     interviewerId,
-    hasGoogleMeet: !!googleMeetUrl,
+    hasGoogleMeet: false,
   });
 
   const populated = await Interview.findById(iv._id)
@@ -330,7 +317,9 @@ r.patch("/:id/cancel", requireRole(...staff), ah(async (req, res) => {
   const existing = await Interview.findOne({ _id: req.params.id, deletedAt: { $exists: false } }).select("+googleEventId");
   verifyResourceOwnership(req.user!, existing);
   if (existing!.status === "completed") throw new ApiError(409, "COMPLETED", "Cannot cancel a completed interview");
-  await cancelGoogleCalendarEvent((existing as any).googleEventId);
+  if ((existing as any).googleEventId) {
+    await cancelGoogleCalendarEvent((existing as any).googleEventId).catch(() => {});
+  }
   const updated = await Interview.findByIdAndUpdate(
     req.params.id,
     { status: "cancelled", endedAt: new Date(), cameraStatus: "ended", micStatus: "ended" },
@@ -361,7 +350,9 @@ r.patch("/:id", requireRole(...staff), validate(baseCreateSchema.partial()), ah(
 r.delete("/:id", requireRole(...staff), ah(async (req, res) => {
   const existing = await Interview.findOne({ _id: req.params.id, deletedAt: { $exists: false } }).select("+googleEventId");
   verifyResourceOwnership(req.user!, existing);
-  await cancelGoogleCalendarEvent((existing as any).googleEventId);
+  if ((existing as any).googleEventId) {
+    await cancelGoogleCalendarEvent((existing as any).googleEventId).catch(() => {});
+  }
   await Interview.findByIdAndUpdate(req.params.id, { deletedAt: new Date() });
   await audit(req, "interview.delete", "Interview", req.params.id);
   ok(res, { ok: true });

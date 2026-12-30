@@ -51,8 +51,20 @@ app.use("/api", (_req, res) => res.status(404).json({ error: { code: "NOT_FOUND"
 // In production (e.g. Render free single-service deploy), serve built frontend SPA from frontend/dist
 const frontendDist = path.resolve(process.cwd(), "..", "frontend", "dist");
 if ((env.NODE_ENV === "production" || process.env.SERVE_FRONTEND === "true") && fs.existsSync(path.join(frontendDist, "index.html"))) {
-  app.use(express.static(frontendDist));
-  app.get("*", (_req, res) => res.sendFile(path.join(frontendDist, "index.html")));
+  const sendSpaIndex = (_req: express.Request, res: express.Response) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    res.sendFile(path.join(frontendDist, "index.html"));
+  };
+  app.use(express.static(frontendDist, {
+    setHeaders(res, filePath) {
+      if (filePath.endsWith(`${path.sep}index.html`) || filePath.endsWith("/index.html")) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+      }
+    },
+  }));
+  app.get("*", sendSpaIndex);
 } else {
   app.use((_req, res) => res.status(404).json({ error: { code: "NOT_FOUND", message: "Route not found" } }));
 }

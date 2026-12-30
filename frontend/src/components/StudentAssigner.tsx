@@ -42,8 +42,6 @@ export function StudentAssigner({ selected, onChange, collegeId, collegeIds, max
         u.collegeId?.code,
         u.college?.name,
         u.college?.code,
-        u.departmentId?.name,
-        u.department?.name,
       ]
         .filter(Boolean)
         .join(" ")
@@ -79,7 +77,6 @@ export function StudentAssigner({ selected, onChange, collegeId, collegeIds, max
         ) : (
           filtered.map((u: any) => {
             const tutorLabel = u.collegeId?.name || u.college?.name || u.collegeId?.code || "";
-            const deptLabel = u.departmentId?.name || u.department?.name || "";
             return (
               <label key={u._id} className="flex items-center justify-between gap-2 rounded px-1.5 py-1 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
                 <span className="flex items-center gap-2 min-w-0">
@@ -93,7 +90,6 @@ export function StudentAssigner({ selected, onChange, collegeId, collegeIds, max
                       {tutorLabel}
                     </span>
                   )}
-                  {deptLabel && <span>{deptLabel}{u.year ? ` Y${u.year}` : ""}</span>}
                 </span>
               </label>
             );

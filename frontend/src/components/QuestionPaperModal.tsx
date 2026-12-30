@@ -10,8 +10,7 @@ export function QuestionPaperModal({ examId, onClose }: { examId: string; onClos
       {isLoading ? <Skeleton h="h-40" /> : error ? <ErrorBox e={error} /> : !data ? null : (
         <div className="max-h-[70vh] space-y-3 overflow-auto pr-1 text-sm">
           <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
-            <div><b>Schedule:</b> {fmt(data.startTime)} → {fmt(data.endTime)} · {data.durationMin} min · Total marks: {(data.questions ?? []).reduce((s: number, q: any) => s + Number(q.marks || 0), 0)} · Pass marks: {data.passMarks}</div>
-            <div><b>Department:</b> {data.departmentId?.name ?? "All"} · <b>Questions:</b> {data.questions?.length ?? 0}</div>
+            <div><b>Schedule:</b> {fmt(data.startTime)} → {fmt(data.endTime)} · {data.durationMin} min · Total marks: {(data.questions ?? []).reduce((s: number, q: any) => s + Number(q.marks || 0), 0)} · Pass marks: {data.passMarks} · <b>Questions:</b> {data.questions?.length ?? 0}</div>
           </div>
           {!data.questions?.length ? <Empty text="No questions added to this paper yet" /> : data.questions.map((q: any, idx: number) => (
             <div key={q._id} className="rounded-xl border p-3 space-y-2 dark:border-slate-800">

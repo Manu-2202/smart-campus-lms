@@ -18,6 +18,7 @@ function getBreadcrumbs(pathname: string, search: string): string[] {
   }
   if (pathname === "/interviews") return ["Interviews & Live", "Virtual Interviews"];
   if (pathname === "/cams" || pathname === "/monitor") return ["Interviews & Live", "Live Interview & Performance"];
+  if (pathname === "/exams") return ["Examinations", "Exams"];
   if (pathname === "/results") return ["Examinations", "Results & Analytics"];
   if (pathname === "/online-classes") {
     const map: Record<string, string> = {
@@ -165,12 +166,13 @@ export function Header({
         ]
       : [
           { label: "Dashboard", group: "Overview", to: "/" },
+          { label: "Exams", group: "Examinations", to: "/exams" },
+          { label: "Results", group: "Examinations", to: "/results" },
           { label: "Virtual Interviews", group: "Users & Jobs", to: "/interviews" },
           { label: "Online Classes", group: "Users & Jobs", to: "/online-classes" },
           { label: "Assignments", group: "Users & Jobs", to: "/assignments" },
           { label: "Classes & PDFs", group: "Users & Jobs", to: "/videos" },
           { label: "Job Applications", group: "Users & Jobs", to: "/placements" },
-          { label: "My Results", group: "Assessments", to: "/results" },
           { label: "My Profile", group: "System", to: "/profile?tab=personal" },
         ];
     const exItems = (exams.data ?? []).map((e: any) => ({ label: e.title, sub: `${e.totalMarks ?? 0} marks`, group: "Examination", to: "/manage?tab=create&view=list" }));

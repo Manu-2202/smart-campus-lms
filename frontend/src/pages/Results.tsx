@@ -54,15 +54,19 @@ function StaffView({ admin }: { admin: boolean }) {
   const exams = useQuery({ queryKey: ["exam-list", f.collegeId], queryFn: () => get("/examinations", { ...(f.collegeId ? { collegeId: f.collegeId } : {}), pageSize: 100 }) });
   const students = useQuery({ queryKey: ["students-list", f.collegeId], queryFn: () => get("/admin/users", { role: "student", ...(f.collegeId ? { collegeId: f.collegeId } : {}), pageSize: 100 }), enabled: admin });
   const { data, isLoading, error } = useQuery({ queryKey: ["analytics", f], queryFn: () => get("/results/analytics", f) });
+  const allResults = useQuery({
+    queryKey: ["all-results", f.collegeId ?? "all", f.exam ?? "all"],
+    queryFn: () => get("/results", { ...(f.collegeId ? { collegeId: f.collegeId } : {}), ...(f.exam ? { exam: f.exam } : {}) }),
+  });
   const examResults = useQuery({ queryKey: ["exam-results", f.exam], queryFn: () => get(`/results/exam/${f.exam}`), enabled: !!f.exam });
   const [msg, setMsg] = useState("");
   const [editing, setEditing] = useState<any>(null);
   const [creating, setCreating] = useState<any>(null);
   const selectedCreateExam = (exams.data ?? []).find((ex: any) => ex._id === creating?.examId);
-  const createCollegeId = selectedCreateExam?.collegeId ?? f.collegeId;
+  const createCollegeId = sa ? undefined : (selectedCreateExam?.collegeId ?? f.collegeId);
   const createStudents = useQuery({
-    queryKey: ["publish-modal-students", createCollegeId],
-    queryFn: () => get("/admin/users", { role: "student", ...(createCollegeId ? { collegeId: createCollegeId } : {}), pageSize: 100 }),
+    queryKey: ["publish-modal-students", createCollegeId ?? "all"],
+    queryFn: () => get("/admin/users", { role: "student", ...(createCollegeId ? { collegeId: createCollegeId } : {}), pageSize: 200 }),
     enabled: !!creating,
   });
   const modalStudents = createStudents.data ?? students.data ?? [];
@@ -87,6 +91,7 @@ function StaffView({ admin }: { admin: boolean }) {
   const set = (k: string, v: any) => setF((p: any) => ({ ...p, [k]: v || undefined }));
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["analytics"] });
+    qc.invalidateQueries({ queryKey: ["all-results"] });
     qc.invalidateQueries({ queryKey: ["exam-results"] });
     qc.invalidateQueries({ queryKey: ["my-analytics"] });
   };
@@ -154,43 +159,51 @@ function StaffView({ admin }: { admin: boolean }) {
         {msg && <span className="text-sm">{msg}</span>}
       </div>
 
-      {f.exam && examResults.data && (
-        <div className="space-y-2">
-          <h3 className="text-sm font-semibold">User Results ({examResults.data.length})</h3>
-          <DataTable
-            rows={examResults.data}
-            rowKey={(r: any) => r._id}
-            searchPlaceholder="Search user name or roll…"
-            searchValue={(r: any) => `${r.student?.name ?? ""} ${r.student?.rollNo ?? ""}`}
-            emptyText="No results recorded for this examination"
-            columns={[
-              { key: "student", label: "User", sortValue: (r: any) => r.student?.name ?? "", render: (r: any) => <span><b>{r.student?.name}</b> <span className="text-xs text-zinc-500">{r.student?.rollNo}</span></span> },
-              { key: "score", label: "Score", sortValue: (r: any) => r.score, render: (r: any) => <span className="tabular-nums">{r.score}/{r.maxScore}</span> },
-              { key: "percent", label: "%", sortValue: (r: any) => r.percent, render: (r: any) => <span className="tabular-nums font-medium">{r.percent}%</span> },
-              { key: "grade", label: "Grade", render: (r: any) => r.grade },
-              { key: "status", label: "Status", render: (r: any) => <StatusBadge label={r.passed ? "Pass" : "Fail"} tone={r.passed ? "success" : "danger"} /> },
-              { key: "published", label: "Visibility", render: (r: any) => <StatusBadge label={r.published ? "Published" : "Draft"} tone={r.published ? "indigo" : "neutral"} /> },
-              {
-                key: "actions",
-                label: "",
-                className: "text-right w-12",
-                render: (r: any) => (
-                  <DropdownMenu
-                    actions={[
-                      { label: "Download PDF Report", onClick: () => window.open(`/api/results/${r._id}/report.pdf`, "_blank") },
-                      ...(admin ? [
-                        { label: r.published ? "Unpublish" : "Publish Result", onClick: () => toggleOnePublish(r) },
-                        { label: "Edit Score", onClick: () => setEditing({ ...r, reason: "" }) },
-                        { label: "Delete", danger: true, onClick: () => deleteResult(r._id) },
-                      ] : []),
-                    ]}
-                  />
-                ),
-              },
-            ]}
-          />
-        </div>
-      )}
+      {(f.exam ? examResults.error : allResults.error) && <ErrorBox e={f.exam ? examResults.error : allResults.error} />}
+      {(() => {
+        const tableRows: any[] = (f.exam ? examResults.data : allResults.data) ?? [];
+        const tableLoading = f.exam ? examResults.isLoading : allResults.isLoading;
+        return (
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold">User Results ({tableRows.length})</h3>
+            <DataTable
+              rows={tableRows}
+              loading={tableLoading}
+              rowKey={(r: any) => r._id}
+              searchPlaceholder="Search user name, roll, or exam…"
+              searchValue={(r: any) => `${r.student?.name ?? ""} ${r.student?.rollNo ?? ""} ${r.exam?.title ?? ""} ${r.collegeId?.name ?? ""}`}
+              emptyText="No results recorded yet"
+              columns={[
+                ...(!f.exam ? [{ key: "exam", label: "Examination", sortValue: (r: any) => r.exam?.title ?? "", render: (r: any) => <span className="font-medium text-zinc-900 dark:text-white">{r.exam?.title ?? "-"}</span> }] : []),
+                ...(sa ? [{ key: "college", label: "Tutor", sortValue: (r: any) => r.collegeId?.name ?? "", render: (r: any) => <span className="text-xs text-zinc-500">{r.collegeId?.name || r.collegeId?.code || "-"}</span> }] : []),
+                { key: "student", label: "User", sortValue: (r: any) => r.student?.name ?? "", render: (r: any) => <span><b>{r.student?.name ?? "-"}</b> <span className="text-xs text-zinc-500">{r.student?.rollNo || r.student?.email}</span></span> },
+                { key: "score", label: "Score", sortValue: (r: any) => r.score, render: (r: any) => <span className="tabular-nums">{r.score}/{r.maxScore}</span> },
+                { key: "percent", label: "%", sortValue: (r: any) => r.percent, render: (r: any) => <span className="tabular-nums font-medium">{r.percent}%</span> },
+                { key: "grade", label: "Grade", render: (r: any) => r.grade },
+                { key: "status", label: "Status", render: (r: any) => <StatusBadge label={r.passed ? "Pass" : "Fail"} tone={r.passed ? "success" : "danger"} /> },
+                { key: "published", label: "Visibility", render: (r: any) => <StatusBadge label={r.published ? "Published" : "Draft"} tone={r.published ? "indigo" : "neutral"} /> },
+                {
+                  key: "actions",
+                  label: "",
+                  className: "text-right w-12",
+                  render: (r: any) => (
+                    <DropdownMenu
+                      actions={[
+                        { label: "Download PDF Report", onClick: () => window.open(`/api/results/${r._id}/report.pdf`, "_blank") },
+                        ...(admin ? [
+                          { label: r.published ? "Unpublish" : "Publish Result", onClick: () => toggleOnePublish(r) },
+                          { label: "Edit Score", onClick: () => setEditing({ ...r, reason: "" }) },
+                          { label: "Delete", danger: true, onClick: () => deleteResult(r._id) },
+                        ] : []),
+                      ]}
+                    />
+                  ),
+                },
+              ]}
+            />
+          </div>
+        );
+      })()}
 
       {isLoading ? <Skeleton h="h-64" /> : error ? <ErrorBox e={error} /> : data.summary.participants === 0 ? <Empty text="No results match these filters" /> : (<>
         <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-6"><Stat label="Participants" value={data.summary.participants} /><Stat label="Passed" value={data.summary.passed} /><Stat label="Failed" value={data.summary.failed} /><Stat label="Pass %" value={`${data.summary.passPct}%`} /><Stat label="Average" value={`${data.summary.avg}%`} /><Stat label="High / Low" value={`${data.summary.max} / ${data.summary.min}`} /></div>

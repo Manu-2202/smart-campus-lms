@@ -220,7 +220,7 @@ export function QuestionForm({
       </div>
 
       <div className="space-y-1.5">
-        <label className="block text-sm font-semibold text-zinc-700 dark:text-zinc-200">Topic / Section (optional)</label>
+        <label className="block text-sm font-semibold text-zinc-700 dark:text-zinc-200">Topic (optional)</label>
         <input className="input !py-2.5 !text-sm" placeholder="e.g. Data Structures, Aptitude, SQL, Operating Systems" value={f.topic} onChange={s("topic")} />
       </div>
 

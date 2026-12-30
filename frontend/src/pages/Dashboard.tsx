@@ -43,6 +43,7 @@ export default function Dashboard() {
   const recentUsers = useQuery({ queryKey: ["dash-users", collegeId || "all"], queryFn: () => get("/admin/users", { role: "student", ...(cf ?? {}), pageSize: 6 }), enabled: staff });
   const myExams = useQuery({ queryKey: ["my-exams"], queryFn: () => get("/examinations/available"), enabled: me?.role === "student", refetchInterval: 10_000 });
   const myOnlineClasses = useQuery({ queryKey: ["my-online-classes"], queryFn: () => get("/online-classes"), enabled: me?.role === "student", refetchInterval: 15_000 });
+  const myPublishedClasses = useQuery({ queryKey: ["my-published-recordings"], queryFn: () => get("/online-classes/recordings/published"), enabled: me?.role === "student", refetchInterval: 15_000 });
   const [dashNow, setDashNow] = useState(Date.now());
   const startedExamRef = useRef<Set<string>>(new Set());
 
@@ -482,6 +483,7 @@ export default function Dashboard() {
   const presentExams = myExams.data ?? [];
   const ivList: any[] = interviews.data ?? [];
   const myClasses: any[] = myOnlineClasses.data ?? [];
+  const myRecClasses: any[] = myPublishedClasses.data ?? [];
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -500,7 +502,10 @@ export default function Dashboard() {
 
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="card space-y-3">
-          <h2 className="text-sm font-semibold">Available Examinations</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Available Examinations</h2>
+            <Link to="/exams" className="text-xs font-medium text-indigo-600 hover:underline">All Exams</Link>
+          </div>
           {!presentExams.length ? <EmptyState text="No examinations assigned right now" /> : (
             <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
               {presentExams.map((e: any) => {
@@ -566,9 +571,16 @@ export default function Dashboard() {
         <div className="card space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold">Online Classes</h2>
-            <Link to="/online-classes?tab=all" className="text-xs font-medium text-indigo-600 hover:underline">Enrolled Classes</Link>
+            <div className="flex items-center gap-3">
+              {myRecClasses.length > 0 && (
+                <Link to="/online-classes?tab=recordings" className="text-xs font-medium text-emerald-600 hover:underline">
+                  Recordings ({myRecClasses.length})
+                </Link>
+              )}
+              <Link to="/online-classes?tab=all" className="text-xs font-medium text-indigo-600 hover:underline">Enrolled Classes</Link>
+            </div>
           </div>
-          {!myClasses.length ? <EmptyState text="No online classes scheduled right now" /> : (
+          {!myClasses.length && !myRecClasses.length ? <EmptyState text="No online classes scheduled right now" /> : (
             <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
               {myClasses.slice(0, 5).map((oc: any) => {
                 const closed = oc.status === "completed" || oc.status === "cancelled";
@@ -578,6 +590,7 @@ export default function Dashboard() {
                       <div className="flex items-center gap-2 font-semibold text-sm text-zinc-900 dark:text-white">
                         <span>{oc.title}</span>
                         <StatusBadge label={oc.status} tone={oc.status === "live" ? "success" : oc.status === "completed" ? "neutral" : "info"} />
+                        {oc.recordingPublished && <StatusBadge label="Recorded" tone="indigo" />}
                       </div>
                       <div className="text-zinc-500">{oc.instructorName || oc.instructor?.name || "Instructor"} · {fmt(oc.scheduledAt)}</div>
                     </div>
@@ -586,7 +599,9 @@ export default function Dashboard() {
                         <Video size={12} /> Join Class
                       </Link>
                     ) : (
-                      <Link to="/online-classes?tab=recordings" className="btn-ghost text-xs">View</Link>
+                      <Link to="/online-classes?tab=recordings" className="btn-ghost text-xs">
+                        {oc.recordingPublished ? "Watch Recording" : "View"}
+                      </Link>
                     )}
                   </div>
                 );

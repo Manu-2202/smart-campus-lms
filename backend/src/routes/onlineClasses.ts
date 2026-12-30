@@ -223,12 +223,23 @@ r.get("/", ah(async (req, res) => {
     const stuOid = oid(String(u.id));
     q.status = { $ne: "cancelled" };
     const openTutorCond = u.collegeId
-      ? [{
-          collegeId: oid(String(u.collegeId)),
-          $or: [{ assignedUsers: { $size: 0 } }, { assignedUsers: { $exists: false } }],
-        }]
+      ? [
+          {
+            collegeId: oid(String(u.collegeId)),
+            $or: [{ assignedUsers: { $size: 0 } }, { assignedUsers: { $exists: false } }],
+          },
+          {
+            recordingPublished: true,
+            publishedCollegeIds: oid(String(u.collegeId)),
+            $or: [{ publishedUserIds: { $size: 0 } }, { publishedUserIds: { $exists: false } }],
+          },
+        ]
       : [];
-    q.$or = [{ assignedUsers: stuOid }, ...openTutorCond];
+    q.$or = [
+      { assignedUsers: stuOid },
+      { publishedUserIds: stuOid },
+      ...openTutorCond,
+    ];
   } else {
     Object.assign(q, tenantQuery(req, { collegeId: req.query.collegeId, scopeDeptFor: [] }));
   }
@@ -237,6 +248,7 @@ r.get("/", ah(async (req, res) => {
     .limit(200)
     .populate("collegeId", "name code")
     .populate("publishedCollegeIds", "name code")
+    .populate("publishedUserIds", "name email rollNo")
     .populate("instructor", "name email")
     .populate("createdBy", "name email")
     .populate("assignedUsers", "name email rollNo");
@@ -291,23 +303,28 @@ r.get("/recordings/published", ah(async (req, res) => {
       baseFilter.$or = [{ collegeId: cid }, { publishedCollegeIds: cid }];
     }
   } else if (u.role === "student") {
-    if (!u.collegeId) return ok(res, []);
-    const cid = oid(String(u.collegeId));
     const studentUid = oid(String(u.id));
-    baseFilter.$and = [
+    const cid = u.collegeId ? oid(String(u.collegeId)) : null;
+    const openPubCond = cid
+      ? [{
+          $and: [
+            { $or: [{ publishedUserIds: { $exists: false } }, { publishedUserIds: { $size: 0 } }] },
+            {
+              $or: [
+                { publishedCollegeIds: cid },
+                { collegeId: cid, $or: [{ assignedUsers: studentUid }, { assignedUsers: { $size: 0 } }, { assignedUsers: { $exists: false } }] },
+              ],
+            },
+          ],
+        }]
+      : [];
+    baseFilter.$or = [
+      { publishedUserIds: studentUid },
       {
-        $or: [
-          { publishedCollegeIds: cid },
-          { collegeId: cid, $or: [{ assignedUsers: studentUid }, { assignedUsers: { $size: 0 } }] },
-        ],
+        assignedUsers: studentUid,
+        $or: [{ publishedUserIds: { $exists: false } }, { publishedUserIds: { $size: 0 } }],
       },
-      {
-        $or: [
-          { publishedUserIds: { $exists: false } },
-          { publishedUserIds: { $size: 0 } },
-          { publishedUserIds: studentUid },
-        ],
-      },
+      ...openPubCond,
     ];
   } else {
     if (!u.collegeId) return ok(res, []);
@@ -809,14 +826,18 @@ r.get("/:id/recording/:recId", ah(async (req, res) => {
   } else {
     // Student
     if (!oc.recordingPublished) throw new ApiError(403, "FORBIDDEN", "Class recording is not published yet");
-    if (uCid !== homeCid && !inPublishedCol) {
-      throw new ApiError(403, "TENANT_FORBIDDEN", "Recording not shared with your tutor");
-    }
-    if (oc.publishedUserIds?.length && !oc.publishedUserIds.some(x => String(x) === u.id)) {
-      throw new ApiError(403, "FORBIDDEN", "This recording was published to selected students only");
-    }
-    if (!oc.publishedUserIds?.length && uCid === homeCid && !inPublishedCol && oc.assignedUsers?.length && !oc.assignedUsers.some(x => String(x) === u.id)) {
-      throw new ApiError(403, "FORBIDDEN", "You are not enrolled in this class");
+    const isPubUser = (oc.publishedUserIds ?? []).some(x => String(x) === u.id);
+    const isAssigned = (oc.assignedUsers ?? []).some(x => String(x) === u.id);
+    if (!isPubUser) {
+      if (oc.publishedUserIds?.length) {
+        throw new ApiError(403, "FORBIDDEN", "This recording was published to selected students only");
+      }
+      if (!isAssigned && uCid !== homeCid && !inPublishedCol) {
+        throw new ApiError(403, "TENANT_FORBIDDEN", "Recording not shared with your tutor");
+      }
+      if (!isAssigned && !inPublishedCol && oc.assignedUsers?.length) {
+        throw new ApiError(403, "FORBIDDEN", "You are not enrolled in this class");
+      }
     }
   }
 

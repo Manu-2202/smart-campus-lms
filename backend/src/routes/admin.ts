@@ -124,19 +124,19 @@ r.get("/dashboard", ah(async (req, res) => {
   }
 
   // student
-  const profile = await User.findById(u.id).populate("collegeId", "name code").populate("departmentId", "name code");
+  const profile = await User.findById(u.id).populate("collegeId", "name code");
   const [enrollments, upcoming, results, assignments, attendanceDocs, ann, notes, testsAttended] = await Promise.all([
     Enrollment.find({ collegeId: u.collegeId, studentId: u.id, status: "active" }).populate("courseId", "name code").populate("subjectId", "name code"),
     Exam.find({
-      collegeId: u.collegeId, published: true, deletedAt: { $exists: false }, endTime: { $gte: now },
-      $or: [{ eligibleStudents: u.id }, { eligibleStudents: { $size: 0 }, ...(u.departmentId ? { departmentId: u.departmentId } : {}), ...(profile?.year != null ? { year: profile.year } : {}) }],
+      published: true, deletedAt: { $exists: false }, endTime: { $gte: now },
+      $or: [{ eligibleStudents: u.id }, ...(u.collegeId ? [{ collegeId: u.collegeId, $or: [{ eligibleStudents: { $size: 0 } }, { eligibleStudents: { $exists: false } }] }] : [])],
     }).sort({ startTime: 1 }).limit(5).select("title startTime endTime durationMin"),
-    Result.find({ collegeId: u.collegeId, student: u.id, published: true }).sort({ createdAt: -1 }).limit(5).populate("exam", "title"),
-    Assignment.find({ collegeId: u.collegeId, ...(u.departmentId ? { departmentId: u.departmentId } : {}), published: true, dueDate: { $gte: now } }).sort({ dueDate: 1 }).limit(5).select("title dueDate maxMarks"),
-    Attendance.find({ collegeId: u.collegeId, departmentId: u.departmentId, "records.studentId": u.id }).select("records"),
+    Result.find({ student: u.id, published: true }).sort({ createdAt: -1 }).limit(5).populate("exam", "title"),
+    Assignment.find({ collegeId: u.collegeId, published: true, dueDate: { $gte: now } }).sort({ dueDate: 1 }).limit(5).select("title dueDate maxMarks"),
+    Attendance.find({ collegeId: u.collegeId, "records.studentId": u.id }).select("records"),
     Announcement.find({ collegeId: u.collegeId }).sort({ createdAt: -1 }).limit(5).select("company role deadline"),
     Notification.find({ user: u.id }).sort({ createdAt: -1 }).limit(5),
-    Attempt.countDocuments({ collegeId: u.collegeId, student: u.id, status: { $in: ["submitted", "auto_submitted", "graded", "terminated"] } }),
+    Attempt.countDocuments({ student: u.id, status: { $in: ["submitted", "auto_submitted", "graded", "terminated"] } }),
   ]);
   let attTotal = 0, attPresent = 0;
   for (const doc of attendanceDocs) {
@@ -174,7 +174,8 @@ r.get("/users", requireRole(...staff), ah(async (req, res) => {
   const cid = resolveCollegeScope(req, req.query.collegeId);
   if (cid) q.collegeId = cid;
   if (req.user!.role === "hod" || req.user!.role === "faculty") {
-    q.departmentId = resolveDepartmentScope(req, req.query.departmentId);
+    const did = resolveDepartmentScope(req, req.query.departmentId);
+    if (did) q.departmentId = did;
   } else if (req.query.departmentId) {
     q.departmentId = String(req.query.departmentId);
   }

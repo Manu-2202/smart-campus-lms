@@ -403,19 +403,22 @@ r.get("/:id/paper", requireRole(...staff), ah(async (req, res) => {
 }));
 
 r.get("/available", requirePermission("exam:take"), ah(async (req, res) => {
-  const u = await User.findById(req.user!.id).select("collegeId departmentId year");
+  const u = await User.findById(req.user!.id).select("collegeId");
+  const includeEnded = req.query.includeEnded === "true";
   const exams = await Exam.find({
-    published: true, deletedAt: { $exists: false }, endTime: { $gt: new Date() },
+    published: true,
+    deletedAt: { $exists: false },
+    ...(includeEnded ? {} : { endTime: { $gt: new Date() } }),
     $or: [
       { eligibleStudents: u!._id },
-      {
-        collegeId: u!.collegeId,
-        eligibleStudents: { $size: 0 },
-        $or: [{ departmentId: null }, { departmentId: { $exists: false } }, ...(u?.departmentId ? [{ departmentId: u.departmentId }] : [])],
-        ...(u?.year != null ? { $or: [{ year: null }, { year: { $exists: false } }, { year: u.year }] } : {}),
-      },
+      ...(u?.collegeId
+        ? [{
+            collegeId: u.collegeId,
+            $or: [{ eligibleStudents: { $size: 0 } }, { eligibleStudents: { $exists: false } }],
+          }]
+        : []),
     ],
-  }).sort({ startTime: 1 }).select("title description mode startTime endTime durationMin totalMarks maxAttempts policy.requireCamera policy.requireMic policy.requireSEB");
+  }).sort({ startTime: includeEnded ? -1 : 1 }).select("title description mode startTime endTime durationMin totalMarks passMarks maxAttempts policy.requireCamera policy.requireMic policy.requireSEB");
   const counts = await Attempt.aggregate([
     { $match: { student: u!._id, exam: { $in: exams.map(e => e._id) } } },
     { $group: {
@@ -455,9 +458,10 @@ r.post("/:id/start", requirePermission("exam:take"), validate(z.object({ consent
   if (now >= exam!.endTime) throw new ApiError(403, "ENDED", "Exam has ended");
 
   const stu = await User.findById(req.user!.id).select("collegeId departmentId year");
-  const deptMatch = !exam!.departmentId || String(stu?.departmentId) === String(exam!.departmentId);
-  const yearMatch = exam!.year == null || stu?.year === exam!.year;
-  const eligible = exam!.eligibleStudents.length ? exam!.eligibleStudents.some(s => String(s) === req.user!.id) : (deptMatch && yearMatch);
+  const deptMatch = !stu?.departmentId || !exam!.departmentId || String(stu.departmentId) === String(exam!.departmentId);
+  const eligible = exam!.eligibleStudents.length
+    ? exam!.eligibleStudents.some(s => String(s) === req.user!.id)
+    : (String(stu?.collegeId) === String(exam!.collegeId) && deptMatch);
   if (!eligible) throw new ApiError(403, "NOT_ELIGIBLE", "You are not eligible for this exam");
   if (env.ENFORCE_SEB === "true" && exam!.policy!.requireSEB && !/SEB/i.test(req.get("user-agent") ?? "")) throw new ApiError(403, "SEB_REQUIRED", "This exam must be taken in Safe Exam Browser");
 

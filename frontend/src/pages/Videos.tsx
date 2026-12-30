@@ -159,7 +159,7 @@ export default function Videos() {
 
   if (error) return <ErrorBox e={error} />;
   return (
-    <Page title="Classes" actions={<div className="flex flex-wrap gap-2"><input className="input w-64" placeholder="Search recordings & PDFs…" value={search} onChange={e => setSearch(e.target.value)} />{staff && <button className="btn" onClick={() => setEditing({ title: "", description: "", storageKey: "", thumbnailKey: "", subject: "", department: "", unit: "", year: "", semester: "", durationSec: "", published: true, materials: [] })}>+ Add class / PDF</button>}</div>}>
+    <Page title="Classes" actions={<div className="flex flex-wrap gap-2"><input className="input w-64" placeholder="Search recordings & PDFs…" value={search} onChange={e => setSearch(e.target.value)} />{staff && <button className="btn" onClick={() => setEditing({ title: "", description: "", storageKey: "", thumbnailKey: "", subject: "", unit: "", year: "", semester: "", durationSec: "", published: true, materials: [] })}>+ Add class / PDF</button>}</div>}>
       {msg && <div className="rounded-xl bg-slate-100 p-2.5 text-sm dark:bg-slate-800">{msg}</div>}
       {isLoading ? <Skeleton h="h-48" /> : !data!.length ? <Empty text="No classes or materials available yet" /> : <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{data!.map((v: any) => {
         const pct = v.durationSec && v.progress ? Math.min(100, Math.round((v.progress.lastPosition / v.durationSec) * 100)) : 0;
@@ -192,7 +192,7 @@ export default function Videos() {
             {hasVideo && <button className="btn" onClick={() => setPlay(v._id)}><Play size={14} /> {pct ? "Resume" : "Watch"}</button>}
             {!hasVideo && mats[0] && <button className="btn" onClick={() => setPreviewMat(mats[0])}><FileText size={14} /> Open material</button>}
             {!staff && hasVideo && <button className="btn-ghost" onClick={async () => { await send(`/videos/${v._id}/progress`, { position: v.progress?.lastPosition ?? 0, bookmarked: !v.progress?.bookmarked }, "PUT"); refetch(); }}><Bookmark size={14} className={v.progress?.bookmarked ? "fill-current" : ""} /></button>}
-            {staff && <><button className="btn-ghost text-xs" onClick={() => setEditing({ ...v, collegeId: v.collegeId ?? me?.collegeId ?? "", subjectId: v.subjectId?._id ?? v.subjectId ?? "", departmentId: v.departmentId?._id ?? v.departmentId ?? "", materials: v.materials ?? [] })}>Edit</button><button className="btn-ghost text-xs text-red-600" onClick={() => del(v)}>Delete</button></>}
+            {staff && <><button className="btn-ghost text-xs" onClick={() => setEditing({ ...v, collegeId: v.collegeId ?? me?.collegeId ?? "", subjectId: v.subjectId?._id ?? v.subjectId ?? "", materials: v.materials ?? [] })}>Edit</button><button className="btn-ghost text-xs text-red-600" onClick={() => del(v)}>Delete</button></>}
           </div>
         </div>; })}</div>}
       {play && <Player id={play} student={!staff} onPreview={m => setPreviewMat(m)} onClose={() => { setPlay(null); refetch(); }} />}

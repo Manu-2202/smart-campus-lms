@@ -1040,7 +1040,7 @@ function ExamWizardSection({
                 )}
               </div>
               <p className="text-[11px] text-zinc-500">
-                Search by student name, email, roll no, tutor, or department. Leave unselected for tutor eligibility.
+                Search by student name, email, roll no, or tutor. Leave unselected for tutor eligibility.
               </p>
               <StudentAssigner
                 selected={f.eligibleStudents}

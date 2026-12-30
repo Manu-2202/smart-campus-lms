@@ -171,25 +171,6 @@ export default function OnlineClasses() {
   }, [me]);
 
   const rows: any[] = classes.data ?? [];
-  const allStudents: any[] = studentsQuery.data ?? [];
-
-  // Build real student groups from actual DB departments/years so admins can bulk-add a group cleanly
-  const studentGroups = useMemo(() => {
-    const map = new Map<string, { label: string; ids: string[] }>();
-    for (const s of allStudents) {
-      const deptCode = s.departmentId?.code || s.departmentId?.name;
-      const yr = s.year ? `Year ${s.year}` : "";
-      if (deptCode || yr) {
-        const key = `${s.collegeId?._id ?? s.collegeId ?? ""}|${deptCode ?? ""}|${yr}`;
-        const colTag = sa && s.collegeId?.code ? `[${s.collegeId.code}] ` : "";
-        const label = `${colTag}${[deptCode, yr].filter(Boolean).join(" · ")}`;
-        const entry = map.get(key) ?? { label, ids: [] };
-        entry.ids.push(s._id);
-        map.set(key, entry);
-      }
-    }
-    return [...map.values()].filter(g => g.ids.length > 0).slice(0, 8);
-  }, [allStudents, sa]);
 
   const counts = useMemo(() => ({
     all: rows.length,
@@ -228,7 +209,8 @@ export default function OnlineClasses() {
 
   const openPublishModal = (c: any) => {
     const existingUsers = (c.publishedUserIds ?? []).map((x: any) => String(x?._id ?? x)).filter(Boolean);
-    setPublishUsersSelection(existingUsers);
+    const enrolledUsers = (c.assignedUsers ?? []).map((x: any) => String(x?._id ?? x)).filter(Boolean);
+    setPublishUsersSelection(existingUsers.length ? existingUsers : enrolledUsers);
     setPublishModalClass(c);
   };
 
@@ -613,25 +595,9 @@ export default function OnlineClasses() {
       </div>
 
       <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Select Students or Student Groups ({f.assignedUsers.length} selected · leave empty for all tutor students)
-          </label>
-          {studentGroups.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {studentGroups.map((g, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => setF((p: any) => ({ ...p, assignedUsers: [...new Set([...p.assignedUsers, ...g.ids])] }))}
-                  className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-medium text-zinc-700 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                >
-                  + {g.label} ({g.ids.length})
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+          Select Students ({f.assignedUsers.length} selected · leave empty for all tutor students)
+        </label>
         <StudentAssigner
           selected={f.assignedUsers}
           onChange={ids => setF((p: any) => ({ ...p, assignedUsers: ids }))}
@@ -1524,6 +1490,23 @@ export default function OnlineClasses() {
                       <Link to={`/class/${c._id}`} className="btn flex-1 text-xs">
                         <Video size={13} /> Join Class in LMS
                       </Link>
+                    ) : c.recordingPublished && c.recordings?.[0]?.url ? (
+                      <button
+                        type="button"
+                        className="btn flex-1 text-xs"
+                        onClick={() => {
+                          const latest = [...(c.recordings ?? [])].sort(
+                            (a: any, b: any) => new Date(b?.recordedAt || 0).getTime() - new Date(a?.recordedAt || 0).getTime()
+                          )[0];
+                          setWatchRec({
+                            title: c.title,
+                            subtitle: `${c.subject ? `${c.subject} · ` : ""}${c.instructorName || "Instructor"}`,
+                            url: latest.url,
+                          });
+                        }}
+                      >
+                        <Play size={13} /> Watch Recording
+                      </button>
                     ) : (
                       <button type="button" className="btn-ghost flex-1 text-xs" onClick={() => setViewClass(c)}>
                         View Details
@@ -1674,6 +1657,26 @@ export default function OnlineClasses() {
                     <Video size={12} /> {staff ? "Launch Class in LMS" : "Join Class in LMS"}
                   </Link>
                 )}
+                {viewClass.recordingPublished && viewClass.recordings?.[0]?.url && (
+                  <button
+                    type="button"
+                    className="btn !py-1.5 text-xs"
+                    onClick={() => {
+                      const c = viewClass;
+                      const latest = [...(c.recordings ?? [])].sort(
+                        (a: any, b: any) => new Date(b?.recordedAt || 0).getTime() - new Date(a?.recordedAt || 0).getTime()
+                      )[0];
+                      setViewClass(null);
+                      setWatchRec({
+                        title: c.title,
+                        subtitle: `${c.subject ? `${c.subject} · ` : ""}${c.instructorName || "Instructor"}`,
+                        url: latest.url,
+                      });
+                    }}
+                  >
+                    <Play size={12} /> Watch Recording
+                  </button>
+                )}
                 <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => copyClassLink(lmsClassUrlOf(viewClass))}>
                   <Copy size={12} /> Copy Link
                 </button>
@@ -1776,20 +1779,6 @@ export default function OnlineClasses() {
           size="md"
         >
           <div className="space-y-3.5">
-            {studentGroups.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {studentGroups.map((g, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => setEnrollSelection(prev => [...new Set([...prev, ...g.ids])])}
-                    className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                  >
-                    + Add {g.label} ({g.ids.length})
-                  </button>
-                ))}
-              </div>
-            )}
             <StudentAssigner
               selected={enrollSelection}
               onChange={setEnrollSelection}
@@ -1923,7 +1912,7 @@ export default function OnlineClasses() {
                 )}
               </div>
               <p className="text-[11px] text-zinc-500">
-                Search by student name, email, roll no, tutor, or department. Leave unselected to publish to everyone in the selected college(s).
+                Search by student name, email, roll no, or tutor. Leave unselected to publish to everyone in the selected college(s).
               </p>
               <StudentAssigner
                 selected={publishUsersSelection}

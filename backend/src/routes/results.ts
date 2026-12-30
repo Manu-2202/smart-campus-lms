@@ -25,12 +25,34 @@ function filters(req: any) {
   return m;
 }
 
+async function finalizeOverdueAttempts(match: Record<string, unknown>) {
+  const overdue = await Attempt.find({ ...match, status: "in_progress", deadlineAt: { $lt: new Date() } }).select("_id").limit(100);
+  for (const a of overdue) await finalizeAttempt(String(a._id), "auto_submitted");
+}
+
+r.get("/", requireRole(...staff), ah(async (req, res) => {
+  const m = filters(req);
+  await finalizeOverdueAttempts({ ...(m.collegeId ? { collegeId: m.collegeId } : {}), ...(m.exam ? { exam: m.exam } : {}) });
+  if (req.query.exam) {
+    const ex = await Exam.findById(req.query.exam);
+    verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
+  }
+  const rows = await Result.find(m)
+    .sort({ createdAt: -1 })
+    .limit(500)
+    .populate("student", "name rollNo email")
+    .populate("exam", "title startTime endTime totalMarks passMarks")
+    .populate("collegeId", "name code");
+  ok(res, rows);
+}));
+
 r.get("/analytics", requireRole(...staff), ah(async (req, res) => {
   const m = filters(req);
+  await finalizeOverdueAttempts({ ...(m.collegeId ? { collegeId: m.collegeId } : {}), ...(m.exam ? { exam: m.exam } : {}) });
   if (req.query.includeDraft !== "true") m.published = true;
   if (req.query.exam) {
     const ex = await Exam.findById(req.query.exam);
-    verifyResourceOwnership(req.user!, ex);
+    verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
   }
   const [summary, grades, hist, trend, dept, subj, board, qstats] = await Promise.all([
     Result.aggregate([{ $match: m }, { $group: { _id: null, participants: { $sum: 1 }, passed: { $sum: { $cond: ["$passed", 1, 0] } }, avg: { $avg: "$percent" }, max: { $max: "$percent" }, min: { $min: "$percent" } } }]),
@@ -52,11 +74,13 @@ r.get("/analytics", requireRole(...staff), ah(async (req, res) => {
 }));
 
 r.get("/me/analytics", requirePermission("analytics:self"), ah(async (req, res) => {
-  const mine = await Result.find({ collegeId: req.user!.collegeId, student: req.user!.id, published: true }).sort({ createdAt: 1 }).populate("exam", "title startTime").populate("subjectId", "name");
+  await finalizeOverdueAttempts({ student: oid(req.user!.id) });
+  const rawMine = await Result.find({ student: req.user!.id, published: true }).sort({ createdAt: 1 }).populate("exam", "title startTime").populate("subjectId", "name");
+  const mine = rawMine.filter(x => !!x.exam);
   const examIds = mine.map(x => (x.exam as any)._id);
-  const classAvg = await Result.aggregate([{ $match: { collegeId: oid(req.user!.collegeId!), exam: { $in: examIds }, published: true } }, { $group: { _id: "$exam", avg: { $avg: "$percent" }, n: { $sum: 1 } } }]);
+  const classAvg = await Result.aggregate([{ $match: { exam: { $in: examIds }, published: true } }, { $group: { _id: "$exam", avg: { $avg: "$percent" }, n: { $sum: 1 } } }]);
   const avgMap = new Map(classAvg.map(c => [String(c._id), Math.round(c.avg * 10) / 10]));
-  const ranks = await Promise.all(mine.map(x => Result.countDocuments({ collegeId: req.user!.collegeId, exam: (x.exam as any)._id, published: true, percent: { $gt: x.percent } }).then(n => n + 1)));
+  const ranks = await Promise.all(mine.map(x => Result.countDocuments({ exam: (x.exam as any)._id, published: true, percent: { $gt: x.percent } }).then(n => n + 1)));
   const exams = mine.map((x, i) => ({ resultId: x._id, exam: (x.exam as any).title, date: (x.exam as any).startTime, subject: (x.subjectId as any)?.name ?? "General", score: x.score ?? 0, maxScore: x.maxScore ?? 0, percent: x.percent ?? 0, grade: x.grade, passed: x.passed, classAvg: avgMap.get(String((x.exam as any)._id)) ?? 0, rank: ranks[i] }));
   const bySubject = new Map<string, number[]>(); for (const e of exams) bySubject.set(e.subject, [...(bySubject.get(e.subject) ?? []), e.percent]);
   const subjects = [...bySubject].map(([name, v]) => ({ name, avg: Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10 })).sort((a, b) => b.avg - a.avg);
@@ -74,8 +98,8 @@ r.get("/lookup", requireRole(...deptLeaders), ah(async (req, res) => {
   if (!examId || !studentId) throw new ApiError(400, "BAD_QUERY", "examId and studentId are required");
   const [ex, stu] = await Promise.all([Exam.findById(examId), User.findById(studentId).select("collegeId name")]);
   if (!ex || !stu) throw new ApiError(404, "NOT_FOUND", "Exam or student not found");
-  verifyResourceOwnership(req.user!, ex);
-  if (String(stu.collegeId) !== String(ex.collegeId)) return ok(res, { wrongCollege: true, attemptStatus: "wrong_college", score: 0, maxScore: 100 });
+  verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
+  if (req.user!.role !== "super_admin" && String(stu.collegeId) !== String(ex.collegeId)) return ok(res, { wrongCollege: true, attemptStatus: "wrong_college", score: 0, maxScore: 100 });
 
   const overdue = await Attempt.find({ exam: ex._id, student: stu._id, status: "in_progress", deadlineAt: { $lt: new Date() } }).select("_id");
   for (const a of overdue) await finalizeAttempt(String(a._id), "auto_submitted");
@@ -101,16 +125,17 @@ r.get("/lookup", requireRole(...deptLeaders), ah(async (req, res) => {
 
 r.get("/exam/:examId", requireRole(...staff), ah(async (req, res) => {
   const ex = await Exam.findById(req.params.examId);
-  verifyResourceOwnership(req.user!, ex);
-  ok(res, await Result.find({ exam: ex!._id, collegeId: ex!.collegeId }).populate("student", "name rollNo email").sort({ percent: -1 }));
+  verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
+  await finalizeOverdueAttempts({ exam: ex!._id });
+  ok(res, await Result.find({ exam: ex!._id }).populate("student", "name rollNo email").populate("exam", "title").populate("collegeId", "name code").sort({ percent: -1 }));
 }));
 
 r.post("/", requireRole(...deptLeaders), validate(z.object({ examId: z.string(), studentId: z.string(), score: z.number().min(0), maxScore: z.number().positive(), published: z.boolean().default(false), reason: z.string().optional() })), ah(async (req, res) => {
   const { examId, studentId, score, maxScore, published, reason } = req.body;
   const [ex, stu] = await Promise.all([Exam.findById(examId), User.findById(studentId)]);
   if (!ex || !stu) throw new ApiError(404, "NOT_FOUND", "Exam or student not found");
-  verifyResourceOwnership(req.user!, ex);
-  if (String(stu.collegeId) !== String(ex.collegeId)) throw new ApiError(403, "TENANT_FORBIDDEN", "Student belongs to another college");
+  verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
+  if (req.user!.role !== "super_admin" && String(stu.collegeId) !== String(ex.collegeId)) throw new ApiError(403, "TENANT_FORBIDDEN", "Student belongs to another college");
 
   const pct = Math.min(100, Math.round((score / maxScore) * 10000) / 100);
   const existing = await Result.findOne({ exam: ex._id, student: stu._id }).sort({ createdAt: -1 });
@@ -185,26 +210,26 @@ r.post("/:id/evaluate", requireRole(...staff), validate(z.object({ marks: z.numb
 
 r.post("/exam/:examId/publish", requireRole(...deptLeaders), validate(z.object({ force: z.boolean().default(false) })), ah(async (req, res) => {
   const ex = await Exam.findById(req.params.examId);
-  verifyResourceOwnership(req.user!, ex);
-  const overdue = await Attempt.find({ exam: ex!._id, collegeId: ex!.collegeId, status: "in_progress", deadlineAt: { $lt: new Date() } }).select("_id");
+  verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
+  const overdue = await Attempt.find({ exam: ex!._id, status: "in_progress", deadlineAt: { $lt: new Date() } }).select("_id");
   for (const a of overdue) await finalizeAttempt(String(a._id), "auto_submitted");
-  const pending = await Result.countDocuments({ exam: ex!._id, collegeId: ex!.collegeId, pendingReview: true });
+  const pending = await Result.countDocuments({ exam: ex!._id, pendingReview: true });
   if (pending && !req.body.force) throw new ApiError(409, "PENDING_REVIEW", `${pending} results still need descriptive-answer evaluation`);
-  const rs = await Result.find({ exam: ex!._id, collegeId: ex!.collegeId, published: false });
+  const rs = await Result.find({ exam: ex!._id, published: false });
   if (rs.length) {
     await Result.updateMany({ _id: { $in: rs.map(x => x._id) } }, { published: true, publishedAt: new Date() });
-    await Notification.insertMany(rs.map(x => ({ collegeId: ex!.collegeId, user: x.student, title: "Result published", body: `Your result for ${ex!.title} is available.`, type: "result" })));
+    await Notification.insertMany(rs.map(x => ({ collegeId: x.collegeId ?? ex!.collegeId, user: x.student, title: "Result published", body: `Your result for ${ex!.title} is available.`, type: "result" })));
     rs.forEach(x => emitUser(String(x.student), "result:published", { exam: String(ex!._id) }));
   }
-  const total = await Result.countDocuments({ exam: ex!._id, collegeId: ex!.collegeId });
+  const total = await Result.countDocuments({ exam: ex!._id });
   await audit(req, "result.publish", "Exam", req.params.examId, { count: rs.length, total });
   ok(res, { published: rs.length, alreadyPublished: total - rs.length, total });
 }));
 
 r.post("/exam/:examId/unpublish", requireRole(...deptLeaders), ah(async (req, res) => {
   const ex = await Exam.findById(req.params.examId);
-  verifyResourceOwnership(req.user!, ex);
-  await Result.updateMany({ exam: ex!._id, collegeId: ex!.collegeId }, { published: false });
+  verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
+  await Result.updateMany({ exam: ex!._id }, { published: false });
   await audit(req, "result.unpublish", "Exam", req.params.examId);
   ok(res, { ok: true });
 }));

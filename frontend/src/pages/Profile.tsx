@@ -108,7 +108,6 @@ export default function Profile() {
               <div className="grid gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 text-xs sm:grid-cols-2 dark:border-slate-800 dark:bg-slate-950/50">
                 <div><span className="text-slate-500">Email:</span> <b className="text-slate-900 dark:text-white">{me?.email}</b></div>
                 <div><span className="text-slate-500">Tutor:</span> <b className="text-slate-900 dark:text-white">{me?.college?.name ?? "Platform-wide"}</b></div>
-                <div><span className="text-slate-500">Department:</span> <b className="text-slate-900 dark:text-white">{me?.department?.name ?? "-"}</b></div>
                 {me?.rollNo && <div><span className="text-slate-500">Roll / ID:</span> <b className="text-slate-900 dark:text-white">{me.rollNo}</b></div>}
               </div>
 

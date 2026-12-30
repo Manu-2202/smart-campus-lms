@@ -36,6 +36,7 @@ const LiveClassRoom = lazyRetry(() => import("./pages/LiveClassRoom"));
 const Manage = lazyRetry(() => import("./pages/Manage"));
 const OnlineClasses = lazyRetry(() => import("./pages/OnlineClasses"));
 const Profile = lazyRetry(() => import("./pages/Profile"));
+const StudentExams = lazyRetry(() => import("./pages/StudentExams"));
 
 function Shell() {
   const { me, loading } = useAuth();
@@ -161,7 +162,7 @@ export default function App() {
               <Route path="online-classes" element={<OnlineClasses />} />
               <Route path="interviews" element={<VirtualInterviews />} />
               <Route path="videos" element={<Videos />} />
-              <Route path="exams" element={<Navigate to={isStaff(me?.role) ? "/manage" : "/"} replace />} />
+              <Route path="exams" element={isStaff(me?.role) ? <Navigate to="/manage" replace /> : <StudentExams />} />
               <Route path="results" element={<Results />} />
               <Route path="placements" element={<Placements />} />
               <Route path="monitor" element={<Guard ok={isStaff(me?.role)}><LiveCams initialTab="performance" /></Guard>} />

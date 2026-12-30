@@ -91,7 +91,13 @@ export function Sidebar({
           section: "OVERVIEW",
           items: [
             { to: "/", label: "Dashboard", icon: LayoutDashboard },
-            { to: "/results", label: "My Results", icon: BarChart3 },
+          ],
+        },
+        {
+          section: "EXAMINATIONS",
+          items: [
+            { to: "/exams", label: "Exams", icon: ClipboardList },
+            { to: "/results", label: "Results", icon: BarChart3 },
           ],
         },
         {

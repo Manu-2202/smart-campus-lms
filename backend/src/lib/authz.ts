@@ -89,7 +89,7 @@ export function resolveDepartmentScope(req: Request, requestedDepartmentId?: unk
   if (!u) throw new ApiError(401, "UNAUTHENTICATED", "Login required");
   const reqId = requestedDepartmentId ? String(requestedDepartmentId) : undefined;
   if (u.role === "super_admin" || u.role === "college_admin") return reqId;
-  if (!u.departmentId) throw new ApiError(403, "NO_DEPARTMENT", "User has no department scope");
+  if (!u.departmentId) return undefined;
   if (reqId && reqId !== u.departmentId) throw new ApiError(403, "DEPT_FORBIDDEN", "Cross-department access denied");
   return u.departmentId;
 }
@@ -133,7 +133,7 @@ export function verifyResourceOwnership(
     throw new ApiError(403, "TENANT_FORBIDDEN", "Cross-college access denied");
   }
   if (user.role === "college_admin") return;
-  if ((opts?.requireDeptMatch ?? true) && resource.departmentId && String(resource.departmentId) !== String(user.departmentId)) {
+  if ((opts?.requireDeptMatch ?? true) && user.departmentId && resource.departmentId && String(resource.departmentId) !== String(user.departmentId)) {
     throw new ApiError(403, "DEPT_FORBIDDEN", "Cross-department access denied");
   }
   if (opts?.ownerField) {
@@ -149,7 +149,8 @@ export function tenantQuery(req: Request, opts?: { collegeId?: unknown; departme
   if (cid) q.collegeId = cid;
   const deptRoles = opts?.scopeDeptFor ?? ["hod", "faculty", "student"];
   if (req.user && deptRoles.includes(req.user.role)) {
-    q.departmentId = resolveDepartmentScope(req, opts?.departmentId);
+    const did = resolveDepartmentScope(req, opts?.departmentId);
+    if (did) q.departmentId = did;
   } else if (opts?.departmentId) {
     q.departmentId = String(opts.departmentId);
   }

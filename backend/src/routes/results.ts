@@ -124,10 +124,71 @@ r.get("/lookup", requireRole(...deptLeaders), ah(async (req, res) => {
 }));
 
 r.get("/exam/:examId", requireRole(...staff), ah(async (req, res) => {
-  const ex = await Exam.findById(req.params.examId);
+  const ex = await Exam.findById(req.params.examId).populate("collegeId", "name code");
   verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
   await finalizeOverdueAttempts({ exam: ex!._id });
-  ok(res, await Result.find({ exam: ex!._id }).populate("student", "name rollNo email").populate("exam", "title").populate("collegeId", "name code").sort({ percent: -1 }));
+
+  const [existingResults, attempts, qs] = await Promise.all([
+    Result.find({ exam: ex!._id })
+      .populate({ path: "student", select: "name rollNo email collegeId", populate: { path: "collegeId", select: "name code" } })
+      .populate("exam", "title")
+      .populate("collegeId", "name code")
+      .sort({ percent: -1 }),
+    Attempt.find({ exam: ex!._id }).sort({ attemptNo: -1 }).select("student status submittedAt"),
+    Question.find({ _id: { $in: ex!.questions } }).select("marks"),
+  ]);
+
+  const examMax = qs.reduce((s, q) => s + (q.marks || 0), 0) || ex!.totalMarks || 100;
+  const attemptMap = new Map<string, any>();
+  for (const a of attempts) {
+    const sid = String(a.student);
+    if (!attemptMap.has(sid)) attemptMap.set(sid, a);
+  }
+
+  const seenStudentIds = new Set<string>();
+  const rows: any[] = existingResults.map(rDoc => {
+    const obj: any = rDoc.toObject();
+    const stuObj = obj.student as any;
+    const sid = String(stuObj?._id ?? obj.student ?? "");
+    seenStudentIds.add(sid);
+    obj.hasResult = true;
+    obj.attemptStatus = attemptMap.get(sid)?.status ?? "submitted";
+    obj.tutor = stuObj?.collegeId ?? obj.collegeId;
+    return obj;
+  });
+
+  const eligibleFilter: any = ex!.eligibleStudents?.length
+    ? { _id: { $in: ex!.eligibleStudents }, deletedAt: { $exists: false } }
+    : { collegeId: (ex!.collegeId as any)?._id ?? ex!.collegeId, role: "student", active: true, deletedAt: { $exists: false } };
+
+  const eligibleStudents = await User.find(eligibleFilter)
+    .select("name rollNo email collegeId")
+    .populate("collegeId", "name code")
+    .sort({ name: 1 });
+
+  for (const stu of eligibleStudents) {
+    const sid = String(stu._id);
+    if (seenStudentIds.has(sid)) continue;
+    seenStudentIds.add(sid);
+    const att = attemptMap.get(sid);
+    rows.push({
+      _id: `pending:${sid}`,
+      hasResult: false,
+      student: stu,
+      exam: { _id: ex!._id, title: ex!.title },
+      collegeId: (stu as any).collegeId ?? ex!.collegeId,
+      tutor: (stu as any).collegeId ?? ex!.collegeId,
+      score: 0,
+      maxScore: examMax,
+      percent: 0,
+      grade: "-",
+      passed: false,
+      published: false,
+      attemptStatus: att?.status ?? "not_attempted",
+    });
+  }
+
+  ok(res, rows);
 }));
 
 r.post("/", requireRole(...deptLeaders), validate(z.object({ examId: z.string(), studentId: z.string(), score: z.number().min(0), maxScore: z.number().positive(), published: z.boolean().default(false), reason: z.string().optional() })), ah(async (req, res) => {

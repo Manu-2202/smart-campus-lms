@@ -175,27 +175,45 @@ function StaffView({ admin }: { admin: boolean }) {
               emptyText="No results recorded yet"
               columns={[
                 ...(!f.exam ? [{ key: "exam", label: "Examination", sortValue: (r: any) => r.exam?.title ?? "", render: (r: any) => <span className="font-medium text-zinc-900 dark:text-white">{r.exam?.title ?? "-"}</span> }] : []),
-                ...(sa ? [{ key: "college", label: "Tutor", sortValue: (r: any) => r.collegeId?.name ?? "", render: (r: any) => <span className="text-xs text-zinc-500">{r.collegeId?.name || r.collegeId?.code || "-"}</span> }] : []),
+                ...(sa ? [{ key: "college", label: "Tutor", sortValue: (r: any) => (r.tutor?.name || r.collegeId?.name || ""), render: (r: any) => <span className="text-xs text-zinc-500">{r.tutor?.name || r.collegeId?.name || r.collegeId?.code || "-"}</span> }] : []),
                 { key: "student", label: "User", sortValue: (r: any) => r.student?.name ?? "", render: (r: any) => <span><b>{r.student?.name ?? "-"}</b> <span className="text-xs text-zinc-500">{r.student?.rollNo || r.student?.email}</span></span> },
-                { key: "score", label: "Score", sortValue: (r: any) => r.score, render: (r: any) => <span className="tabular-nums">{r.score}/{r.maxScore}</span> },
-                { key: "percent", label: "%", sortValue: (r: any) => r.percent, render: (r: any) => <span className="tabular-nums font-medium">{r.percent}%</span> },
-                { key: "grade", label: "Grade", render: (r: any) => r.grade },
-                { key: "status", label: "Status", render: (r: any) => <StatusBadge label={r.passed ? "Pass" : "Fail"} tone={r.passed ? "success" : "danger"} /> },
-                { key: "published", label: "Visibility", render: (r: any) => <StatusBadge label={r.published ? "Published" : "Draft"} tone={r.published ? "indigo" : "neutral"} /> },
+                { key: "score", label: "Score", sortValue: (r: any) => (r.hasResult === false ? -1 : r.score), render: (r: any) => <span className="tabular-nums">{r.hasResult === false ? `— / ${r.maxScore}` : `${r.score}/${r.maxScore}`}</span> },
+                { key: "percent", label: "%", sortValue: (r: any) => (r.hasResult === false ? -1 : r.percent), render: (r: any) => <span className="tabular-nums font-medium">{r.hasResult === false ? "—" : `${r.percent}%`}</span> },
+                { key: "grade", label: "Grade", render: (r: any) => (r.hasResult === false ? "—" : r.grade) },
+                {
+                  key: "status",
+                  label: "Status",
+                  render: (r: any) => r.hasResult === false
+                    ? <StatusBadge
+                        label={r.attemptStatus === "in_progress" ? "In Progress" : r.attemptStatus === "terminated" ? "Terminated" : "Not Attempted"}
+                        tone={r.attemptStatus === "terminated" ? "danger" : r.attemptStatus === "in_progress" ? "info" : "neutral"}
+                      />
+                    : <StatusBadge label={r.passed ? "Pass" : "Fail"} tone={r.passed ? "success" : "danger"} />,
+                },
+                {
+                  key: "published",
+                  label: "Visibility",
+                  render: (r: any) => r.hasResult === false
+                    ? <StatusBadge label="Pending" tone="neutral" />
+                    : <StatusBadge label={r.published ? "Published" : "Draft"} tone={r.published ? "indigo" : "neutral"} />,
+                },
                 {
                   key: "actions",
                   label: "",
                   className: "text-right w-12",
                   render: (r: any) => (
                     <DropdownMenu
-                      actions={[
-                        { label: "Download PDF Report", onClick: () => window.open(`/api/results/${r._id}/report.pdf`, "_blank") },
-                        ...(admin ? [
-                          { label: r.published ? "Unpublish" : "Publish Result", onClick: () => toggleOnePublish(r) },
-                          { label: "Edit Score", onClick: () => setEditing({ ...r, reason: "" }) },
-                          { label: "Delete", danger: true, onClick: () => deleteResult(r._id) },
-                        ] : []),
-                      ]}
+                      actions={r.hasResult === false
+                        ? (admin ? [{ label: "Enter / Publish Score", onClick: () => setCreating({ examId: f.exam || r.exam?._id || "", studentId: r.student?._id || "", score: 0, maxScore: r.maxScore || 100, published: true, reason: "Exam evaluation" }) }] : [])
+                        : [
+                            { label: "Download PDF Report", onClick: () => window.open(`/api/results/${r._id}/report.pdf`, "_blank") },
+                            ...(admin ? [
+                              { label: r.published ? "Unpublish" : "Publish Result", onClick: () => toggleOnePublish(r) },
+                              { label: "Edit Score", onClick: () => setEditing({ ...r, reason: "" }) },
+                              { label: "Delete", danger: true, onClick: () => deleteResult(r._id) },
+                            ] : []),
+                          ]
+                      }
                     />
                   ),
                 },

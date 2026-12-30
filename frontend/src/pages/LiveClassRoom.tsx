@@ -336,7 +336,7 @@ export default function LiveClassRoom() {
         if (overtimeStageRef.current < 1) {
           overtimeStageRef.current = 1;
           setOvertimeStage(1);
-          toast.warning("1st Warning: Class time completed", "Scheduled end time reached — saving auto-recording to Publish Class. 2nd warning in 10 minutes.");
+          toast.warning("1st Warning: Class time completed", "Scheduled end time reached — saving auto-recording to Classes & PDFs. 2nd warning in 10 minutes.");
           if (staffRef.current) void uploadCheckpoint(true);
         }
         setOvertimeCountdownSec(Math.max(0, Math.ceil((warn2At - now) / 1000)));
@@ -434,7 +434,7 @@ export default function LiveClassRoom() {
         await send(`/online-classes/${classId}`, { status: "completed" }, "PATCH").catch(() => {});
       }
       if (restartAfter) setAutoSavedAtEnd(true);
-      toast.success("Class recording saved", "Recording is ready in Publish Class.");
+      toast.success("Class recording saved", "Recording is ready in Classes & PDFs.");
       return true;
     } catch (e: any) {
       toast.error("Recording upload failed", e?.message || "Could not save class recording");
@@ -1046,7 +1046,7 @@ export default function LiveClassRoom() {
       await send(`/online-classes/${classId}`, { status: "completed" }, "PATCH").catch(() => {});
     }
     stopMediaAndSocket();
-    nav(staffRef.current ? "/online-classes?tab=publish" : "/online-classes");
+    nav(staffRef.current ? "/videos" : "/online-classes");
   };
 
   const sendChat = (e: React.FormEvent) => {
@@ -1119,7 +1119,7 @@ export default function LiveClassRoom() {
         notice={staff ? (
           <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
             <Radio size={15} className="shrink-0 text-emerald-400" />
-            <span><b>Auto-Recording Enabled:</b> Joining automatically records and saves the session to <b>Publish Class</b>.</span>
+            <span><b>Auto-Recording Enabled:</b> Joining automatically records and saves the session to <b>Classes & PDFs</b>.</span>
           </div>
         ) : undefined}
       />

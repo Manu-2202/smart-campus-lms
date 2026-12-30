@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertCircle, Calendar as CalendarIcon, CheckCircle2, ChevronLeft, ChevronRight,
   Clock, Copy, Edit3, ExternalLink, Film, Globe2, List, Mail, MonitorPlay,
@@ -15,7 +15,7 @@ import {
 } from "../components/ui";
 import { StudentAssigner } from "../components/StudentAssigner";
 
-type ClassTab = "all" | "create" | "publish" | "recordings";
+type ClassTab = "all" | "create" | "recordings";
 
 function fmtDurSec(sec?: number) {
   const s = Math.max(0, Math.floor(sec ?? 0));
@@ -64,13 +64,14 @@ const newIdempotencyKey = () =>
 export default function OnlineClasses() {
   const { me } = useAuth();
   const [sp, setSp] = useSearchParams();
+  const nav = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
   const { confirm } = useConfirm();
   const staff = isStaff(me?.role);
   const sa = isSuperAdmin(me?.role);
 
-  const validTabs: ClassTab[] = staff ? ["all", "create", "publish"] : ["all", "recordings"];
+  const validTabs: ClassTab[] = staff ? ["all", "create"] : ["all", "recordings"];
   const urlTab = sp.get("tab") as ClassTab | null;
   const activeTab: ClassTab = urlTab && validTabs.includes(urlTab) ? urlTab : "all";
   const setTab = (next: ClassTab) => setSp({ tab: next }, { replace: true });
@@ -582,12 +583,6 @@ export default function OnlineClasses() {
     <form onSubmit={submitCreateClass} className="space-y-4">
       <div className="flex items-start gap-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3 text-xs text-zinc-700 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-zinc-200">
         <Video size={16} className="mt-0.5 shrink-0 text-indigo-600" />
-        <div>
-          <div className="font-semibold text-zinc-900 dark:text-white">Launches Inside Smart Campus LMS With Auto-Recording</div>
-          <p className="mt-0.5 text-zinc-600 dark:text-zinc-400">
-            Classes run directly inside your LMS classroom (HD video, audio, screen share, live chat, participants) and automatically record into <b>Publish Class</b>.
-          </p>
-        </div>
       </div>
 
       {formError && (
@@ -756,7 +751,6 @@ export default function OnlineClasses() {
           {[
             { id: "all", label: "All Classes", count: counts.all },
             { id: "create", label: "Create New Class" },
-            { id: "publish", label: "Publish Class", count: (staffRecordings.data ?? []).length },
           ].map((t: any) => {
             const active = activeTab === t.id;
             return (
@@ -764,17 +758,15 @@ export default function OnlineClasses() {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  active
-                    ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
-                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
-                }`}
+                className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${active
+                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+                  }`}
               >
                 <span>{t.label}</span>
                 {typeof t.count === "number" && (
-                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                    active ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900" : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                  }`}>
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${active ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900" : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                    }`}>
                     {t.count}
                   </span>
                 )}
@@ -794,16 +786,14 @@ export default function OnlineClasses() {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  active
-                    ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
-                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
-                }`}
+                className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${active
+                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+                  }`}
               >
                 <span>{t.label}</span>
-                <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                  active ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900" : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                }`}>
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${active ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900" : "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                  }`}>
                   {t.count}
                 </span>
               </button>
@@ -814,236 +804,7 @@ export default function OnlineClasses() {
 
       {/* Staff View */}
       {staff ? (
-        activeTab === "publish" ? (
-          <div className="space-y-4">
-            <div className="rounded-xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">Publish Recorded Classes</h2>
-                  <p className="text-xs text-zinc-500">
-                    {sa
-                      ? "Classes automatically record into this tab. By default each class publishes to its created college; you can also select remaining colleges below."
-                      : "All auto-recorded classes for your tutor appear here. Publish to make recordings visible in the user Recorded Classes tab."}
-                  </p>
-                </div>
-                <StatusBadge label={`${(staffRecordings.data ?? []).length} Recorded Class(es)`} tone="indigo" />
-              </div>
-            </div>
-
-            {!(staffRecordings.data ?? []).length && !rows.some(r => r.status !== "cancelled") ? (
-              <EmptyState
-                text="No class recordings yet. Launch a class inside the LMS — recording starts automatically and appears here when you end the class."
-                icon={Film}
-              />
-            ) : !(staffRecordings.data ?? []).length ? null : (
-              <div className="grid gap-4 lg:grid-cols-2">
-                {(staffRecordings.data ?? []).map((c: any) => {
-                  const recs: any[] = [...(c.recordings ?? [])].sort(
-                    (a, b) => new Date(b?.recordedAt || 0).getTime() - new Date(a?.recordedAt || 0).getTime()
-                  );
-                  const latest = recs[0];
-                  const homeColId = String(c.collegeId?._id ?? c.collegeId ?? "");
-                  const homeColName = c.collegeId?.name ?? "Created College";
-                  const selectedCols = getSelectedCollegesForClass(c);
-                  const remainingCols = (colleges.data ?? []).filter((col: any) => String(col._id) !== homeColId);
-                  const selectedStuCount = (c.publishedUserIds ?? []).length;
-                  const busyPub = pubBusyId === c._id;
-
-                  return (
-                    <div key={c._id} className="card space-y-3.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="truncate font-semibold text-base text-zinc-900 dark:text-white">{c.title}</h3>
-                            <StatusBadge label={c.recordingPublished ? "Published" : "Unpublished"} tone={c.recordingPublished ? "success" : "warning"} />
-                            {(c.status === "completed" || Date.now() >= new Date(c.endTime || (new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000)).getTime()) && (
-                              <StatusBadge label="End Time Completed" tone="neutral" />
-                            )}
-                            {selectedStuCount > 0 && (
-                              <StatusBadge label={`${selectedStuCount} Selected Student(s)`} tone="indigo" />
-                            )}
-                          </div>
-                          <div className="mt-0.5 text-xs text-zinc-500">
-                            {c.subject ? `${c.subject} · ` : ""}{c.instructorName || c.instructor?.name || "Instructor"} · Home: <b>{homeColName}</b>
-                          </div>
-                        </div>
-                        {latest?._id && (
-                          <button
-                            type="button"
-                            onClick={() => deleteRecording(c, latest._id)}
-                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-                            title="Delete latest recording"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </div>
-
-                      {latest?.url && (
-                        <div className="overflow-hidden rounded-xl border border-zinc-200/80 bg-black dark:border-zinc-800">
-                          <video src={latest.url} controls preload="metadata" className="aspect-video w-full" />
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
-                        <span>Latest: {fmtDate(latest?.recordedAt || c.scheduledAt)} · {fmtTime(latest?.recordedAt || c.scheduledAt)} · {fmtDurSec(latest?.durationSec)}</span>
-                        <span>{recs.length} clip(s) · {((latest?.sizeBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB</span>
-                      </div>
-
-                      {recs.length > 1 && (
-                        <div className="space-y-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/40">
-                          <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">All Recordings (Newest First)</div>
-                          <div className="max-h-32 space-y-1 overflow-y-auto">
-                            {recs.map((rec: any, idx: number) => (
-                              <div key={rec._id || idx} className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-zinc-900">
-                                <div className="min-w-0 truncate text-zinc-700 dark:text-zinc-200">
-                                  <span className="font-medium">{idx === 0 ? "Latest Clip" : `Clip #${recs.length - idx}`}</span>
-                                  {" · "}{fmtDate(rec.recordedAt)} {fmtTime(rec.recordedAt)} · {fmtDurSec(rec.durationSec)}
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1">
-                                  {rec.url && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setWatchRec({ title: `${c.title} (${idx === 0 ? "Latest" : `Clip #${recs.length - idx}`})`, subtitle: fmtDate(rec.recordedAt), url: rec.url })}
-                                      className="rounded px-2 py-0.5 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
-                                    >
-                                      Play
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => deleteRecording(c, rec._id)}
-                                    className="rounded p-1 text-zinc-400 hover:text-red-600"
-                                    title="Delete clip"
-                                  >
-                                    <Trash2 size={12} />
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Target Colleges Selection */}
-                      <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/40">
-                        <div className="flex items-center gap-1.5 font-semibold text-zinc-700 dark:text-zinc-200">
-                          <Globe2 size={13} className="text-indigo-500" />
-                          <span>Publish Target Tutor / College Scope</span>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-2.5 py-1 text-xs font-medium text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
-                            <input type="checkbox" checked readOnly className="h-3.5 w-3.5 accent-indigo-600" />
-                            <span>{homeColName}</span>
-                            <span className="text-[10px] opacity-75">(Default)</span>
-                          </label>
-                          {sa && remainingCols.map((col: any) => {
-                            const checked = selectedCols.includes(String(col._id));
-                            return (
-                              <label
-                                key={col._id}
-                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                                  checked
-                                    ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"
-                                    : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  className="h-3.5 w-3.5 accent-indigo-600"
-                                  checked={checked}
-                                  onChange={() => toggleExtraCollege(c, String(col._id))}
-                                />
-                                <span>{col.name}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-                        {c.recordingPublished && (
-                          <button
-                            type="button"
-                            disabled={busyPub}
-                            onClick={() => publishRecording(c, false)}
-                            className="btn-ghost text-xs text-red-600"
-                          >
-                            Unpublish
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={busyPub}
-                          onClick={() => openPublishModal(c)}
-                          className="btn text-xs"
-                        >
-                          <CheckCircle2 size={14} />
-                          {busyPub ? "Saving…" : c.recordingPublished ? "Update Publish & Students" : "Publish Class Recording"}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Also show existing non-cancelled classes that do not yet have a recording so staff can launch or upload one */}
-            {(() => {
-              const recordedIds = new Set((staffRecordings.data ?? []).map((x: any) => String(x._id)));
-              const unrecorded = rows.filter(r => !recordedIds.has(String(r._id)) && r.status !== "cancelled");
-              if (!unrecorded.length) return null;
-              return (
-                <div className="rounded-xl border border-zinc-200/80 bg-white p-4 space-y-3 dark:border-zinc-800 dark:bg-[#111114]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">Classes Awaiting Recording ({unrecorded.length})</h3>
-                      <p className="text-xs text-zinc-500">Launch a class in the LMS to auto-record, or upload a recorded video file directly to publish it.</p>
-                    </div>
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                    {unrecorded.map((c: any) => (
-                      <div key={c._id} className="rounded-xl border border-zinc-200/70 bg-zinc-50/70 p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-900/40">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="truncate font-semibold text-sm text-zinc-900 dark:text-white">{c.title}</div>
-                            <div className="truncate text-[11px] text-zinc-500">
-                              {c.subject ? `${c.subject} · ` : ""}{c.instructorName || "Instructor"} · {c.collegeId?.name || ""}
-                            </div>
-                          </div>
-                          <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />
-                        </div>
-                        <div className="text-[11px] text-zinc-500">
-                          Scheduled: {fmtDate(c.scheduledAt)} · {fmtTime(c.scheduledAt)}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <Link to={`/class/${c._id}`} className="btn flex-1 justify-center !py-1.5 text-xs">
-                            <Video size={13} /> Launch & Record
-                          </Link>
-                          <label className="btn-ghost cursor-pointer !py-1.5 text-xs">
-                            <Upload size={13} />
-                            {uploadingForId === c._id ? "Uploading…" : "Upload"}
-                            <input
-                              type="file"
-                              accept="video/webm,video/mp4,video/*"
-                              className="hidden"
-                              disabled={!!uploadingForId}
-                              onChange={e => {
-                                const file = e.target.files?.[0];
-                                if (file) void uploadRecordingFile(c, file);
-                                e.target.value = "";
-                              }}
-                            />
-                          </label>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-        ) : activeTab === "create" ? (
+        activeTab === "create" ? (
           <div className="mx-auto max-w-3xl card">
             <div className="mb-4 flex items-center gap-2.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
               <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
@@ -1137,16 +898,14 @@ export default function OnlineClasses() {
                     key={st.id}
                     type="button"
                     onClick={() => setStatusFilter(st.id)}
-                    className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      active
-                        ? "bg-indigo-600 text-white shadow-xs"
-                        : "bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                    }`}
+                    className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${active
+                      ? "bg-indigo-600 text-white shadow-xs"
+                      : "bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                      }`}
                   >
                     <span>{st.label}</span>
-                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                      active ? "bg-white/20 text-white" : "bg-white text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                    }`}>
+                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${active ? "bg-white/20 text-white" : "bg-white text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                      }`}>
                       {st.count}
                     </span>
                   </button>
@@ -1237,11 +996,10 @@ export default function OnlineClasses() {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Link
                             to={`/class/${c._id}`}
-                            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
-                              closed
-                                ? "border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400"
-                                : "border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
-                            }`}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${closed
+                              ? "border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400"
+                              : "border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                              }`}
                           >
                             <Video size={11} className="shrink-0" />
                             <span>{closed ? "Open Room" : "Launch LMS Class"}</span>
@@ -1278,9 +1036,9 @@ export default function OnlineClasses() {
                           ) : hasRec ? (
                             <button
                               type="button"
-                              onClick={() => setTab("publish")}
+                              onClick={() => nav("/videos")}
                               className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300"
-                              title="Open Publish Class tab"
+                              title="Publish in Classes & PDFs"
                             >
                               Ready to Publish
                             </button>
@@ -1319,8 +1077,8 @@ export default function OnlineClasses() {
                             actions={[
                               { label: "View Details", onClick: () => setViewClass(c) },
                               ...(hasRec ? [{
-                                label: c.recordingPublished ? "Manage Publish Targets" : "Publish Class Recording",
-                                onClick: () => setTab("publish"),
+                                label: c.recordingPublished ? "Manage in Classes & PDFs" : "Publish in Classes & PDFs",
+                                onClick: () => nav("/videos"),
                               }] : []),
                               { label: "Edit Class", onClick: () => openEditModal(c) },
                               { label: "Manage Students", onClick: () => openEnrollModal(c) },
@@ -1382,11 +1140,10 @@ export default function OnlineClasses() {
                   {calendarDays.map((cell, i) => (
                     <div
                       key={i}
-                      className={`min-h-24 rounded-lg border p-1.5 text-left ${
-                        cell.day
-                          ? "border-zinc-200/70 bg-zinc-50/40 dark:border-zinc-800 dark:bg-zinc-900/30"
-                          : "border-transparent"
-                      }`}
+                      className={`min-h-24 rounded-lg border p-1.5 text-left ${cell.day
+                        ? "border-zinc-200/70 bg-zinc-50/40 dark:border-zinc-800 dark:bg-zinc-900/30"
+                        : "border-transparent"
+                        }`}
                     >
                       {cell.day && (
                         <>
@@ -1489,104 +1246,102 @@ export default function OnlineClasses() {
             </div>
           )
         ) : (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
-            {([
-              { id: "all", label: "All Classes", count: counts.all },
-              { id: "live", label: "Live Classes", count: counts.live },
-              { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
-              { id: "completed", label: "Completed Classes", count: counts.completed },
-            ] as const).map(st => {
-              const active = statusFilter === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => setStatusFilter(st.id)}
-                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                    active
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200/80 pb-3 dark:border-zinc-800">
+              {([
+                { id: "all", label: "All Classes", count: counts.all },
+                { id: "live", label: "Live Classes", count: counts.live },
+                { id: "upcoming", label: "Upcoming Classes", count: counts.upcoming },
+                { id: "completed", label: "Completed Classes", count: counts.completed },
+              ] as const).map(st => {
+                const active = statusFilter === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setStatusFilter(st.id)}
+                    className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition ${active
                       ? "bg-indigo-600 text-white shadow-xs"
                       : "bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                  }`}
-                >
-                  <span>{st.label}</span>
-                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                    active ? "bg-white/20 text-white" : "bg-white text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                  }`}>
-                    {st.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {!filteredRows.length ? (
-            <EmptyState text="No online classes available in this view" icon={MonitorPlay} />
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {filteredRows.map((c: any) => {
-              const end = c.endTime || new Date(new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000).toISOString();
-              return (
-                <div key={c._id} className="card flex flex-col justify-between space-y-3">
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="truncate font-semibold text-base text-zinc-900 dark:text-white">{c.title}</h3>
-                        <div className="text-xs text-zinc-500">{c.subject || c.collegeId?.name || "Online Class"}</div>
-                      </div>
-                      <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />
-                    </div>
-
-                    <div className="rounded-lg bg-zinc-50 px-3 py-2 text-xs space-y-1 dark:bg-zinc-900/60">
-                      <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200">
-                        <Users size={12} className="text-zinc-400" />
-                        <span><b>Instructor:</b> {c.instructorName || c.instructor?.name || "Faculty"}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
-                        <CalendarIcon size={12} className="text-zinc-400" />
-                        <span>{fmtDate(c.scheduledAt)} · {fmtTime(c.scheduledAt)} – {fmtTime(end)}</span>
-                      </div>
-                    </div>
-
-                    {c.description && <p className="line-clamp-2 text-xs text-zinc-600 dark:text-zinc-300">{c.description}</p>}
-                  </div>
-
-                  <div className="flex items-center gap-2 border-t border-zinc-100 pt-2.5 dark:border-zinc-800">
-                    {c.status !== "completed" && c.status !== "cancelled" ? (
-                      <Link to={`/class/${c._id}`} className="btn flex-1 text-xs">
-                        <Video size={13} /> Join Class in LMS
-                      </Link>
-                    ) : c.recordingPublished && c.recordings?.[0]?.url ? (
-                      <button
-                        type="button"
-                        className="btn flex-1 text-xs"
-                        onClick={() => {
-                          const latest = [...(c.recordings ?? [])].sort(
-                            (a: any, b: any) => new Date(b?.recordedAt || 0).getTime() - new Date(a?.recordedAt || 0).getTime()
-                          )[0];
-                          setWatchRec({
-                            title: c.title,
-                            subtitle: `${c.subject ? `${c.subject} · ` : ""}${c.instructorName || "Instructor"}`,
-                            url: latest.url,
-                          });
-                        }}
-                      >
-                        <Play size={13} /> Watch Recording
-                      </button>
-                    ) : (
-                      <button type="button" className="btn-ghost flex-1 text-xs" onClick={() => setViewClass(c)}>
-                        View Details
-                      </button>
-                    )}
-                    <button type="button" className="btn-ghost text-xs" onClick={() => setViewClass(c)}>
-                      Details
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+                      }`}
+                  >
+                    <span>{st.label}</span>
+                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${active ? "bg-white/20 text-white" : "bg-white text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                      }`}>
+                      {st.count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-          )}
-        </div>
+            {!filteredRows.length ? (
+              <EmptyState text="No online classes available in this view" icon={MonitorPlay} />
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                {filteredRows.map((c: any) => {
+                  const end = c.endTime || new Date(new Date(c.scheduledAt).getTime() + (c.durationMin || 60) * 60000).toISOString();
+                  return (
+                    <div key={c._id} className="card flex flex-col justify-between space-y-3">
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="truncate font-semibold text-base text-zinc-900 dark:text-white">{c.title}</h3>
+                            <div className="text-xs text-zinc-500">{c.subject || c.collegeId?.name || "Online Class"}</div>
+                          </div>
+                          <StatusBadge label={STATUS_LABEL[c.status] ?? c.status} tone={STATUS_TONE[c.status] ?? "info"} />
+                        </div>
+
+                        <div className="rounded-lg bg-zinc-50 px-3 py-2 text-xs space-y-1 dark:bg-zinc-900/60">
+                          <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200">
+                            <Users size={12} className="text-zinc-400" />
+                            <span><b>Instructor:</b> {c.instructorName || c.instructor?.name || "Faculty"}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
+                            <CalendarIcon size={12} className="text-zinc-400" />
+                            <span>{fmtDate(c.scheduledAt)} · {fmtTime(c.scheduledAt)} – {fmtTime(end)}</span>
+                          </div>
+                        </div>
+
+                        {c.description && <p className="line-clamp-2 text-xs text-zinc-600 dark:text-zinc-300">{c.description}</p>}
+                      </div>
+
+                      <div className="flex items-center gap-2 border-t border-zinc-100 pt-2.5 dark:border-zinc-800">
+                        {c.status !== "completed" && c.status !== "cancelled" ? (
+                          <Link to={`/class/${c._id}`} className="btn flex-1 text-xs">
+                            <Video size={13} /> Join Class in LMS
+                          </Link>
+                        ) : c.recordingPublished && c.recordings?.[0]?.url ? (
+                          <button
+                            type="button"
+                            className="btn flex-1 text-xs"
+                            onClick={() => {
+                              const latest = [...(c.recordings ?? [])].sort(
+                                (a: any, b: any) => new Date(b?.recordedAt || 0).getTime() - new Date(a?.recordedAt || 0).getTime()
+                              )[0];
+                              setWatchRec({
+                                title: c.title,
+                                subtitle: `${c.subject ? `${c.subject} · ` : ""}${c.instructorName || "Instructor"}`,
+                                url: latest.url,
+                              });
+                            }}
+                          >
+                            <Play size={13} /> Watch Recording
+                          </button>
+                        ) : (
+                          <button type="button" className="btn-ghost flex-1 text-xs" onClick={() => setViewClass(c)}>
+                            View Details
+                          </button>
+                        )}
+                        <button type="button" className="btn-ghost text-xs" onClick={() => setViewClass(c)}>
+                          Details
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )
       )}
 
@@ -1945,11 +1700,10 @@ export default function OnlineClasses() {
                         return (
                           <label
                             key={col._id}
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                              checked
-                                ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"
-                                : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                            }`}
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${checked
+                              ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"
+                              : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                              }`}
                           >
                             <input
                               type="checkbox"

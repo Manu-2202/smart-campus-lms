@@ -510,8 +510,13 @@ r.post("/:id/start", requirePermission("exam:take"), validate(z.object({ consent
 
 async function ownAttempt(req: any) {
   const a = await Attempt.findById(req.params.attemptId);
+  if (!a) throw new ApiError(404, "NOT_FOUND", "Attempt not found");
+  if (req.user.role === "student") {
+    if (String(a.student) !== String(req.user.id)) throw new ApiError(403, "FORBIDDEN", "You do not own this attempt");
+    return a;
+  }
   verifyResourceOwnership(req.user, a, { ownerField: "student", requireDeptMatch: false });
-  return a!;
+  return a;
 }
 
 r.get("/attempts/:attemptId", requirePermission("exam:take"), ah(async (req, res) => {

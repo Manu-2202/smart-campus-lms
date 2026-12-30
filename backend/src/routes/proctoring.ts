@@ -45,9 +45,14 @@ const EVENT_DESC: Record<string, string> = {
 
 async function myLiveAttempt(req: any) {
   const a = await Attempt.findById(req.params.attemptId);
-  verifyResourceOwnership(req.user!, a, { ownerField: "student", requireDeptMatch: false });
-  if (a!.status !== "in_progress") throw new ApiError(409, "FINAL", "Attempt is not active");
-  return a!;
+  if (!a) throw new ApiError(404, "NOT_FOUND", "Attempt not found");
+  if (req.user!.role === "student") {
+    if (String(a.student) !== String(req.user!.id)) throw new ApiError(403, "FORBIDDEN", "You do not own this attempt");
+  } else {
+    verifyResourceOwnership(req.user!, a, { ownerField: "student", requireDeptMatch: false });
+  }
+  if (a.status !== "in_progress") throw new ApiError(409, "FINAL", "Attempt is not active");
+  return a;
 }
 
 function broadcast(ev: any) {

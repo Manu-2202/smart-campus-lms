@@ -137,6 +137,7 @@ function ExamWizardSection({
   const qFileRef = useRef<HTMLInputElement>(null);
   const [f, setF] = useState<any>(blank);
   const [saving, setSaving] = useState(false);
+  const [step4Error, setStep4Error] = useState("");
 
   useEffect(() => { setView(initialMode); }, [initialMode]);
 
@@ -318,11 +319,14 @@ function ExamWizardSection({
   };
 
   const save = async (publishFlag?: boolean) => {
+    setStep4Error("");
     if (!validateStep1()) { setStep(1); return; }
     const computedDuration = calcDurationMin(f.startTime, f.endTime) ?? Number(f.durationMin);
     const finalTotalTarget = f.questions.length > 0 && targetTotalMarks > 0 ? targetTotalMarks : totalSelectedMarks;
     if (f.questions.length > 0 && Number(f.passMarks || 0) > finalTotalTarget) {
-      toast.warning("Invalid pass marks", `Pass marks (${f.passMarks}) cannot exceed total marks (${finalTotalTarget}).`);
+      const msg = `Pass marks (${f.passMarks}) cannot exceed total marks (${finalTotalTarget}).`;
+      setStep4Error(msg);
+      toast.warning("Invalid pass marks", msg);
       return;
     }
     setSaving(true);
@@ -357,7 +361,9 @@ function ExamWizardSection({
       qc.invalidateQueries({ queryKey: ["exam-list"] });
       onDone?.();
     } catch (e: any) {
-      toast.error("Save failed", e.details?.fieldErrors ? JSON.stringify(e.details.fieldErrors) : e.message);
+      const msg = e.details?.fieldErrors ? JSON.stringify(e.details.fieldErrors) : (e?.message || "Could not save examination");
+      setStep4Error(msg);
+      toast.error("Save failed", msg);
     } finally {
       setSaving(false);
     }
@@ -1057,6 +1063,11 @@ function ExamWizardSection({
               checked={!!f.published}
               onChange={v => setF((p: any) => ({ ...p, published: v }))}
             />
+            {step4Error && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                {step4Error}
+              </div>
+            )}
           </div>
         )}
 

@@ -61,12 +61,14 @@ function StaffView({ admin }: { admin: boolean }) {
   const examResults = useQuery({ queryKey: ["exam-results", f.exam], queryFn: () => get(`/results/exam/${f.exam}`), enabled: !!f.exam });
   const [msg, setMsg] = useState("");
   const [editing, setEditing] = useState<any>(null);
+  const [editError, setEditError] = useState("");
   const [creating, setCreating] = useState<any>(null);
+  const [createError, setCreateError] = useState("");
   const selectedCreateExam = (exams.data ?? []).find((ex: any) => ex._id === creating?.examId);
   const createCollegeId = sa ? undefined : (selectedCreateExam?.collegeId ?? f.collegeId);
   const createStudents = useQuery({
     queryKey: ["publish-modal-students", createCollegeId ?? "all"],
-    queryFn: () => get("/admin/users", { role: "student", ...(createCollegeId ? { collegeId: createCollegeId } : {}), pageSize: 200 }),
+    queryFn: () => get("/admin/users", { role: "student", ...(createCollegeId ? { collegeId: createCollegeId } : {}), pageSize: 300 }),
     enabled: !!creating,
   });
   const modalStudents = createStudents.data ?? students.data ?? [];
@@ -124,16 +126,39 @@ function StaffView({ admin }: { admin: boolean }) {
     } catch (e: any) { setMsg(e.message); }
   };
   const saveEdit = async () => {
+    setEditError("");
+    const sc = Number(editing.score);
+    const mx = Number(editing.maxScore);
+    if (!Number.isFinite(mx) || mx <= 0) { setEditError("Max score must be greater than 0."); return; }
+    if (!Number.isFinite(sc) || sc < 0 || sc > mx) { setEditError(`Score must be between 0 and ${mx}.`); return; }
     try {
-      await send(`/results/${editing._id}`, { score: Number(editing.score), maxScore: Number(editing.maxScore), published: !!editing.published, reason: editing.reason || "Admin update" }, "PATCH");
+      await send(`/results/${editing._id}`, { score: sc, maxScore: mx, published: !!editing.published, reason: editing.reason || "Admin update" }, "PATCH");
       setMsg("Result updated"); setEditing(null); refresh();
-    } catch (e: any) { setMsg(e.message); }
+    } catch (e: any) { setEditError(e?.message || "Could not update result"); }
   };
   const createResult = async () => {
+    setCreateError("");
+    if (!creating?.examId) { setCreateError("Please select an examination."); return; }
+    if (!creating?.studentId) { setCreateError("Please select a user."); return; }
+    const sc = Number(creating.score);
+    const mx = Number(creating.maxScore);
+    if (!Number.isFinite(mx) || mx <= 0) { setCreateError("Max marks must be greater than 0."); return; }
+    if (!Number.isFinite(sc) || sc < 0 || sc > mx) { setCreateError(`Marks obtained must be between 0 and ${mx}.`); return; }
+
+    const stu = modalStudents.find((st: any) => String(st._id) === String(creating.studentId));
+    const examColId = String(selectedCreateExam?.collegeId?._id ?? selectedCreateExam?.collegeId ?? "");
+    const stuColId = String(stu?.collegeId?._id ?? stu?.collegeId ?? "");
+    if (examColId && stuColId && examColId !== stuColId) {
+      const examColName = (colleges.data ?? []).find((c: any) => String(c._id) === examColId)?.name || "exam's college";
+      const stuColName = stu?.collegeId?.name || "another college";
+      setCreateError(`You selected exam "${selectedCreateExam?.title}" (${examColName}), but student "${stu?.name}" belongs to "${stuColName}". Choose an exam and student from the same college.`);
+      return;
+    }
+
     try {
-      await send("/results", { examId: creating.examId, studentId: creating.studentId, score: Number(creating.score), maxScore: Number(creating.maxScore), published: !!creating.published, reason: creating.reason || undefined });
+      await send("/results", { examId: creating.examId, studentId: creating.studentId, score: sc, maxScore: mx, published: !!creating.published, reason: creating.reason || undefined });
       setMsg(creating.published ? "Result published successfully" : "Result saved"); setCreating(null); refresh();
-    } catch (e: any) { setMsg(e.message); }
+    } catch (e: any) { setCreateError(e?.message || "Could not publish result"); }
   };
   const deleteResult = async (id: string) => {
     const ok = await confirm({ variant: "delete", title: "Delete this result?", confirmLabel: "Delete Result" });
@@ -154,7 +179,7 @@ function StaffView({ admin }: { admin: boolean }) {
           <option value="">All exams</option>
           {exams.data?.map((e: any) => <option key={e._id} value={e._id}>{e.title}</option>)}
         </select>
-        {admin && <button className="btn-ghost" onClick={() => setCreating({ examId: f.exam ?? exams.data?.[0]?._id ?? "", studentId: students.data?.[0]?._id ?? "", score: 0, maxScore: 100, published: true, reason: "Exam evaluation" })}>Publish Result</button>}
+        {admin && <button className="btn-ghost" onClick={() => { setCreateError(""); setCreating({ examId: f.exam ?? exams.data?.[0]?._id ?? "", studentId: students.data?.[0]?._id ?? "", score: 0, maxScore: 100, published: true, reason: "Exam evaluation" }); }}>Publish Result</button>}
         {admin && f.exam && <><button className="btn" onClick={publish}>Publish</button><button className="btn-ghost" onClick={unpublish}>Unpublish</button></>}
         {msg && <span className="text-sm">{msg}</span>}
       </div>
@@ -204,12 +229,12 @@ function StaffView({ admin }: { admin: boolean }) {
                   render: (r: any) => (
                     <DropdownMenu
                       actions={r.hasResult === false
-                        ? (admin ? [{ label: "Enter / Publish Score", onClick: () => setCreating({ examId: f.exam || r.exam?._id || "", studentId: r.student?._id || "", score: 0, maxScore: r.maxScore || 100, published: true, reason: "Exam evaluation" }) }] : [])
+                        ? (admin ? [{ label: "Enter / Publish Score", onClick: () => { setCreateError(""); setCreating({ examId: f.exam || r.exam?._id || "", studentId: r.student?._id || "", score: 0, maxScore: r.maxScore || 100, published: true, reason: "Exam evaluation" }); } }] : [])
                         : [
                             { label: "Download PDF Report", onClick: () => window.open(`/api/results/${r._id}/report.pdf`, "_blank") },
                             ...(admin ? [
                               { label: r.published ? "Unpublish" : "Publish Result", onClick: () => toggleOnePublish(r) },
-                              { label: "Edit Score", onClick: () => setEditing({ ...r, reason: "" }) },
+                              { label: "Edit Score", onClick: () => { setEditError(""); setEditing({ ...r, reason: "" }); } },
                               { label: "Delete", danger: true, onClick: () => deleteResult(r._id) },
                             ] : []),
                           ]
@@ -236,11 +261,12 @@ function StaffView({ admin }: { admin: boolean }) {
       {editing && (
         <Modal title={`Edit result — ${editing.student?.name ?? ""}`} onClose={() => setEditing(null)}>
           <div className="grid grid-cols-2 gap-2">
-            <input className="input" type="number" placeholder="Score" value={editing.score} onChange={e => setEditing({ ...editing, score: e.target.value })} />
-            <input className="input" type="number" placeholder="Max score" value={editing.maxScore} onChange={e => setEditing({ ...editing, maxScore: e.target.value })} />
+            <input className="input" type="number" placeholder="Score" value={editing.score} onChange={e => { setEditError(""); setEditing({ ...editing, score: e.target.value }); }} />
+            <input className="input" type="number" placeholder="Max score" value={editing.maxScore} onChange={e => { setEditError(""); setEditing({ ...editing, maxScore: e.target.value }); }} />
           </div>
           <input className="input" placeholder="Revision reason" value={editing.reason} onChange={e => setEditing({ ...editing, reason: e.target.value })} />
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!editing.published} onChange={e => setEditing({ ...editing, published: e.target.checked })} /> Published</label>
+          {editError && <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">{editError}</div>}
           <div className="flex justify-end gap-2"><button className="btn-ghost" onClick={() => setEditing(null)}>Cancel</button><button className="btn" onClick={saveEdit}>Save</button></div>
         </Modal>
       )}
@@ -248,15 +274,19 @@ function StaffView({ admin }: { admin: boolean }) {
         <Modal title="Publish Result" onClose={() => setCreating(null)}>
           <div className="space-y-1">
             <label className="text-xs text-slate-500">Examination</label>
-            <select className="input" value={creating.examId} onChange={e => setCreating({ ...creating, examId: e.target.value })}>{exams.data?.map((ex: any) => <option key={ex._id} value={ex._id}>{ex.title}</option>)}</select>
+            <select className="input" value={creating.examId} onChange={e => { setCreateError(""); setCreating({ ...creating, examId: e.target.value }); }}>{exams.data?.map((ex: any) => <option key={ex._id} value={ex._id}>{ex.title}</option>)}</select>
           </div>
           <div className="space-y-1">
             <label className="text-xs text-slate-500">User</label>
-            <select className="input" value={creating.studentId} onChange={e => setCreating({ ...creating, studentId: e.target.value })}>{modalStudents.map((st: any) => <option key={st._id} value={st._id}>{st.name} ({st.rollNo || st.email})</option>)}</select>
+            <select className="input" value={creating.studentId} onChange={e => { setCreateError(""); setCreating({ ...creating, studentId: e.target.value }); }}>{modalStudents.map((st: any) => <option key={st._id} value={st._id}>{st.name} ({st.rollNo || st.email}){sa && st.collegeId?.name ? ` — ${st.collegeId.name}` : ""}</option>)}</select>
           </div>
           {lookup.isFetching ? (
             <div className="rounded-xl bg-slate-50 p-2.5 text-xs text-slate-500 dark:bg-slate-800/60">Checking examination marks…</div>
-          ) : lookup.data && !lookup.data.wrongCollege && (
+          ) : lookup.data?.wrongCollege ? (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+              You selected an examination from one college, but this user belongs to another college.
+            </div>
+          ) : lookup.data && (
             <div className="rounded-xl bg-blue-50 p-2.5 text-xs text-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
               {lookup.data.attemptStatus === "not_attempted"
                 ? `Student has not attempted this examination yet · Exam total: ${lookup.data.maxScore} marks`
@@ -264,11 +294,12 @@ function StaffView({ admin }: { admin: boolean }) {
             </div>
           )}
           <div className="grid grid-cols-2 gap-2">
-            <div><label className="text-xs text-slate-500">Marks obtained</label><input className="input" type="number" placeholder="Score" value={creating.score} onChange={e => setCreating({ ...creating, score: e.target.value })} /></div>
-            <div><label className="text-xs text-slate-500">Max marks</label><input className="input" type="number" placeholder="Max score" value={creating.maxScore} onChange={e => setCreating({ ...creating, maxScore: e.target.value })} /></div>
+            <div><label className="text-xs text-slate-500">Marks obtained</label><input className="input" type="number" placeholder="Score" value={creating.score} onChange={e => { setCreateError(""); setCreating({ ...creating, score: e.target.value }); }} /></div>
+            <div><label className="text-xs text-slate-500">Max marks</label><input className="input" type="number" placeholder="Max score" value={creating.maxScore} onChange={e => { setCreateError(""); setCreating({ ...creating, maxScore: e.target.value }); }} /></div>
           </div>
           <input className="input" placeholder="Reason / note" value={creating.reason} onChange={e => setCreating({ ...creating, reason: e.target.value })} />
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!creating.published} onChange={e => setCreating({ ...creating, published: e.target.checked })} /> Publish immediately</label>
+          {createError && <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">{createError}</div>}
           <div className="flex justify-end gap-2"><button className="btn-ghost" onClick={() => setCreating(null)}>Cancel</button><button className="btn" onClick={createResult}>{creating.published ? "Publish Result" : "Save Result"}</button></div>
         </Modal>
       )}

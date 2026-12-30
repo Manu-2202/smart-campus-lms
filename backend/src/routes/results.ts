@@ -99,7 +99,7 @@ r.get("/lookup", requireRole(...deptLeaders), ah(async (req, res) => {
   const [ex, stu] = await Promise.all([Exam.findById(examId), User.findById(studentId).select("collegeId name")]);
   if (!ex || !stu) throw new ApiError(404, "NOT_FOUND", "Exam or student not found");
   verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
-  if (req.user!.role !== "super_admin" && String(stu.collegeId) !== String(ex.collegeId)) return ok(res, { wrongCollege: true, attemptStatus: "wrong_college", score: 0, maxScore: 100 });
+  if (String(stu.collegeId) !== String(ex.collegeId)) return ok(res, { wrongCollege: true, attemptStatus: "wrong_college", score: 0, maxScore: 100 });
 
   const overdue = await Attempt.find({ exam: ex._id, student: stu._id, status: "in_progress", deadlineAt: { $lt: new Date() } }).select("_id");
   for (const a of overdue) await finalizeAttempt(String(a._id), "auto_submitted");
@@ -196,7 +196,7 @@ r.post("/", requireRole(...deptLeaders), validate(z.object({ examId: z.string(),
   const [ex, stu] = await Promise.all([Exam.findById(examId), User.findById(studentId)]);
   if (!ex || !stu) throw new ApiError(404, "NOT_FOUND", "Exam or student not found");
   verifyResourceOwnership(req.user!, ex, { requireDeptMatch: false });
-  if (req.user!.role !== "super_admin" && String(stu.collegeId) !== String(ex.collegeId)) throw new ApiError(403, "TENANT_FORBIDDEN", "Student belongs to another college");
+  if (String(stu.collegeId) !== String(ex.collegeId)) throw new ApiError(400, "COLLEGE_MISMATCH", "You selected an examination from one college, but the chosen student belongs to another college.");
 
   const pct = Math.min(100, Math.round((score / maxScore) * 10000) / 100);
   const existing = await Result.findOne({ exam: ex._id, student: stu._id }).sort({ createdAt: -1 });
@@ -297,8 +297,13 @@ r.post("/exam/:examId/unpublish", requireRole(...deptLeaders), ah(async (req, re
 
 r.get("/:id/report.pdf", ah(async (req, res) => {
   const x = await Result.findById(req.params.id).populate("exam", "title startTime").populate("student", "name rollNo email").populate("subjectId", "name");
-  verifyResourceOwnership(req.user!, x, { ownerField: "student", allowDeptStaff: true });
-  if (req.user!.role === "student" && !x!.published) throw new ApiError(404, "NOT_FOUND", "Result not found");
+  if (!x) throw new ApiError(404, "NOT_FOUND", "Result not found");
+  if (req.user!.role === "student") {
+    if (String((x.student as any)?._id ?? x.student) !== String(req.user!.id)) throw new ApiError(403, "FORBIDDEN", "You do not own this result");
+    if (!x.published) throw new ApiError(404, "NOT_FOUND", "Result not found");
+  } else {
+    verifyResourceOwnership(req.user!, x, { ownerField: "student", allowDeptStaff: true });
+  }
   const rank = (await Result.countDocuments({ collegeId: x!.collegeId, exam: (x!.exam as any)._id, published: true, percent: { $gt: x!.percent } })) + 1;
   res.setHeader("Content-Type", "application/pdf"); res.setHeader("Content-Disposition", `attachment; filename="result-${x!._id}.pdf"`);
   const d = new PDFDocument({ margin: 50 }); d.pipe(res);

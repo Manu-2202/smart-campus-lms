@@ -115,8 +115,8 @@ export default function OnlineClasses() {
   });
 
   const studentsQuery = useQuery({
-    queryKey: ["oc-students", activeCol || "all"],
-    queryFn: () => get("/admin/users", { ...(activeCol ? { collegeId: activeCol } : {}), role: "student", pageSize: 300 }),
+    queryKey: ["oc-students", sa ? "all" : activeCol || "all"],
+    queryFn: () => get("/admin/users", { ...(!sa && activeCol ? { collegeId: activeCol } : {}), role: "student", pageSize: 500 }),
     enabled: staff,
   });
 
@@ -156,12 +156,14 @@ export default function OnlineClasses() {
   const [enrollSelection, setEnrollSelection] = useState<string[]>([]);
   const [savingEdit, setSavingEdit] = useState(false);
   const [savingEnroll, setSavingEnroll] = useState(false);
+  const [enrollError, setEnrollError] = useState("");
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [targetMap, setTargetMap] = useState<Record<string, string[]>>({});
   const [pubBusyId, setPubBusyId] = useState<string | null>(null);
   const [uploadingForId, setUploadingForId] = useState<string | null>(null);
   const [publishModalClass, setPublishModalClass] = useState<any>(null);
   const [publishUsersSelection, setPublishUsersSelection] = useState<string[]>([]);
+  const [publishModalError, setPublishModalError] = useState("");
   const [watchRec, setWatchRec] = useState<{ title: string; subtitle?: string; url: string } | null>(null);
 
   useEffect(() => {
@@ -211,13 +213,44 @@ export default function OnlineClasses() {
     const existingUsers = (c.publishedUserIds ?? []).map((x: any) => String(x?._id ?? x)).filter(Boolean);
     const enrolledUsers = (c.assignedUsers ?? []).map((x: any) => String(x?._id ?? x)).filter(Boolean);
     setPublishUsersSelection(existingUsers.length ? existingUsers : enrolledUsers);
+    setPublishModalError("");
     setPublishModalClass(c);
   };
 
   const publishRecording = async (c: any, published: boolean, targetUserIdsOverride?: string[]) => {
+    setPublishModalError("");
+    const targetCollegeIds = sa ? getSelectedCollegesForClass(c) : [String(c.collegeId?._id ?? c.collegeId)];
+    if (published && targetUserIdsOverride && targetUserIdsOverride.length > 0) {
+      const stuList: any[] = studentsQuery.data ?? [];
+      const stuMap = new Map(stuList.map((s: any) => [String(s._id), s]));
+      const colSet = new Set(targetCollegeIds.map(String));
+      const mismatched = targetUserIdsOverride
+        .map(id => stuMap.get(String(id)))
+        .filter((s: any) => {
+          if (!s) return false;
+          const scid = String(s.collegeId?._id ?? s.collegeId ?? "");
+          return !scid || !colSet.has(scid);
+        });
+      if (mismatched.length > 0) {
+        const selectedColNames = targetCollegeIds
+          .map(cid => {
+            if (String(c.collegeId?._id ?? c.collegeId) === cid) return c.collegeId?.name;
+            return (colleges.data ?? []).find((col: any) => String(col._id) === cid)?.name;
+          })
+          .filter(Boolean)
+          .join(", ") || "selected college";
+        const stuSummary = mismatched
+          .slice(0, 3)
+          .map((s: any) => `${s.name} (${s.collegeId?.name || "other college"})`)
+          .join(", ");
+        setPublishModalError(
+          `You selected college (${selectedColNames}), but selected student(s) belong to another college: ${stuSummary}${mismatched.length > 3 ? ` +${mismatched.length - 3} more` : ""}. Check their college above or pick students from ${selectedColNames}.`
+        );
+        return;
+      }
+    }
     setPubBusyId(c._id);
     try {
-      const targetCollegeIds = sa ? getSelectedCollegesForClass(c) : [String(c.collegeId?._id ?? c.collegeId)];
       await send(`/online-classes/${c._id}/publish-recording`, {
         published,
         targetCollegeIds,
@@ -237,7 +270,9 @@ export default function OnlineClasses() {
       qc.invalidateQueries({ queryKey: ["online-classes-published-recordings"] });
       qc.invalidateQueries({ queryKey: ["online-classes"] });
     } catch (e: any) {
-      toast.error("Publish failed", e?.message || "Could not update publish settings");
+      const msg = e?.message || "Could not update publish settings";
+      if (publishModalClass) setPublishModalError(msg);
+      else toast.error("Publish failed", msg);
     } finally {
       setPubBusyId(null);
     }
@@ -338,6 +373,20 @@ export default function OnlineClasses() {
     const endDt = new Date(`${f.date}T${f.endTime}`);
     if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime())) { setFormError("Invalid class date or time."); return; }
     if (endDt <= startDt) { setFormError("End time must be after start time."); return; }
+
+    if (activeCol && f.assignedUsers?.length) {
+      const stuList: any[] = studentsQuery.data ?? [];
+      const stuMap = new Map(stuList.map((s: any) => [String(s._id), s]));
+      const mismatched = (f.assignedUsers as string[])
+        .map(id => stuMap.get(String(id)))
+        .filter((s: any) => s && String(s.collegeId?._id ?? s.collegeId ?? "") !== String(activeCol));
+      if (mismatched.length > 0) {
+        const colName = (colleges.data ?? []).find((c: any) => String(c._id) === String(activeCol))?.name || me?.college?.name || "selected college";
+        const stuSummary = mismatched.slice(0, 3).map((s: any) => `${s.name} (${s.collegeId?.name || "other college"})`).join(", ");
+        setFormError(`You selected college "${colName}", but selected student(s) belong to another college: ${stuSummary}.`);
+        return;
+      }
+    }
 
     setBusy(true);
     try {
@@ -444,12 +493,28 @@ export default function OnlineClasses() {
   };
 
   const openEnrollModal = (c: any) => {
+    setEnrollError("");
     setEnrollClass(c);
     setEnrollSelection((c.assignedUsers ?? []).map((u: any) => typeof u === "string" ? u : u._id));
   };
 
   const saveEnrollments = async () => {
     if (!enrollClass || savingEnroll) return;
+    setEnrollError("");
+    const homeColId = String(enrollClass.collegeId?._id ?? enrollClass.collegeId ?? "");
+    const homeColName = enrollClass.collegeId?.name || "class college";
+    if (homeColId && enrollSelection.length > 0) {
+      const stuList: any[] = studentsQuery.data ?? [];
+      const stuMap = new Map(stuList.map((s: any) => [String(s._id), s]));
+      const mismatched = enrollSelection
+        .map(id => stuMap.get(String(id)))
+        .filter((s: any) => s && String(s.collegeId?._id ?? s.collegeId ?? "") !== homeColId);
+      if (mismatched.length > 0) {
+        const stuSummary = mismatched.slice(0, 3).map((s: any) => `${s.name} (${s.collegeId?.name || "other college"})`).join(", ");
+        setEnrollError(`This class belongs to "${homeColName}", but selected student(s) belong to another college: ${stuSummary}.`);
+        return;
+      }
+    }
     setSavingEnroll(true);
     try {
       const updated = await send(`/online-classes/${enrollClass._id}/enroll`, { studentIds: enrollSelection, mode: "replace" });
@@ -459,7 +524,7 @@ export default function OnlineClasses() {
       qc.invalidateQueries({ queryKey: ["online-classes-dashboard"] });
       setEnrollClass(null);
     } catch (e: any) {
-      toast.error("Enrollment update failed", e?.message);
+      setEnrollError(e?.message || "Enrollment update failed");
     } finally {
       setSavingEnroll(false);
     }
@@ -1781,10 +1846,16 @@ export default function OnlineClasses() {
           <div className="space-y-3.5">
             <StudentAssigner
               selected={enrollSelection}
-              onChange={setEnrollSelection}
+              onChange={ids => { setEnrollError(""); setEnrollSelection(ids); }}
               collegeId={sa ? undefined : (enrollClass.collegeId?._id ?? enrollClass.collegeId ?? (activeCol || undefined))}
               maxHeight="max-h-56"
             />
+            {enrollError && (
+              <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span>{enrollError}</span>
+              </div>
+            )}
             <div className="flex justify-between gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
               <button
                 type="button"
@@ -1916,11 +1987,18 @@ export default function OnlineClasses() {
               </p>
               <StudentAssigner
                 selected={publishUsersSelection}
-                onChange={setPublishUsersSelection}
+                onChange={ids => { setPublishModalError(""); setPublishUsersSelection(ids); }}
                 collegeId={sa ? undefined : (publishModalClass.collegeId?._id ?? publishModalClass.collegeId ?? undefined)}
                 maxHeight="max-h-56"
               />
             </div>
+
+            {publishModalError && (
+              <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                <AlertCircle size={15} className="mt-0.5 shrink-0" />
+                <span>{publishModalError}</span>
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
               <button

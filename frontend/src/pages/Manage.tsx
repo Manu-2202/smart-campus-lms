@@ -100,6 +100,7 @@ function ExamWizardSection({
   onDone?: () => void;
 }) {
   const { me } = useAuth();
+  const sa = isSuperAdmin(me?.role);
   const qc = useQueryClient();
   const toast = useToast();
   const { confirm } = useConfirm();
@@ -977,8 +978,10 @@ function ExamWizardSection({
               <div><div className="text-xs text-slate-500">Security</div><div className="font-semibold">{f.policy?.requireCamera ? "Webcam + AI Phone Guard" : "Standard"} · Tab Limit {f.policy?.tabSwitchTerminateAt ?? 3}</div></div>
             </div>
             <div>
-              <div className="mb-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">Assign Specific Users (optional — leave blank for tutor eligibility)</div>
-              <StudentAssigner selected={f.eligibleStudents} onChange={ids => setF((p: any) => ({ ...p, eligibleStudents: ids }))} collegeId={collegeId} maxHeight="max-h-40" />
+              <div className="mb-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Assign Specific Users {sa ? "(search across all tutors/colleges — leave blank for tutor eligibility)" : "(optional — leave blank for tutor eligibility)"}
+              </div>
+              <StudentAssigner selected={f.eligibleStudents} onChange={ids => setF((p: any) => ({ ...p, eligibleStudents: ids }))} collegeId={sa ? undefined : collegeId} maxHeight="max-h-40" />
             </div>
             <ToggleSwitch
               label="Publish Immediately"

@@ -218,11 +218,12 @@ const eSchema = z.object({
   published: z.boolean().default(false),
 }).refine(e => e.endTime > e.startTime, { message: "endTime must be after startTime" });
 
-async function validateStudents(ids: string[], collegeId: string, departmentId?: string) {
+async function validateStudents(ids: string[], collegeId: string, departmentId?: string, allowCrossCollege = false) {
   const unique = [...new Set(ids)];
   if (!unique.length) return [];
   if (unique.some(id => !mongoose.isValidObjectId(id))) throw new ApiError(400, "INVALID_USER_ID", "Invalid user ID");
-  const q: any = { _id: { $in: unique }, collegeId, role: "student", deletedAt: { $exists: false } };
+  const q: any = { _id: { $in: unique }, role: "student", deletedAt: { $exists: false } };
+  if (!allowCrossCollege) q.collegeId = collegeId;
   if (departmentId) q.departmentId = departmentId;
   const found = await User.find(q).select("_id");
   if (found.length !== unique.length) throw new ApiError(403, "INVALID_STUDENTS", "One or more selected users are outside your college/department scope or not active students");
@@ -250,7 +251,12 @@ r.post("/", requireRole(...staff), validate(eSchema), ah(async (req, res) => {
   if (totalMarks > 0 && req.body.passMarks > totalMarks) {
     throw new ApiError(400, "BAD_PASS_MARKS", `Pass marks (${req.body.passMarks}) cannot exceed total marks (${totalMarks})`);
   }
-  const eligible = await validateStudents(req.body.eligibleStudents, collegeId, ["hod", "faculty"].includes(req.user!.role) ? departmentId : undefined);
+  const eligible = await validateStudents(
+    req.body.eligibleStudents,
+    collegeId,
+    ["hod", "faculty"].includes(req.user!.role) ? departmentId : undefined,
+    req.user!.role === "super_admin",
+  );
   const policy = { ...(req.body.policy ?? {}), requireScreen: false };
   const computedDurationMin = Math.max(1, Math.round((req.body.endTime.getTime() - req.body.startTime.getTime()) / 60000));
   const e = await Exam.create({ ...req.body, durationMin: computedDurationMin, policy, totalMarks, collegeId, departmentId, eligibleStudents: eligible, createdBy: req.user!.id });
@@ -274,7 +280,12 @@ r.put("/:id", requireRole(...staff), validate(eSchema), ah(async (req, res) => {
     throw new ApiError(400, "BAD_PASS_MARKS", `Pass marks (${req.body.passMarks}) cannot exceed total marks (${totalMarks})`);
   }
   const prev = new Set(ex!.eligibleStudents.map(String));
-  const eligible = await validateStudents(req.body.eligibleStudents, String(ex!.collegeId), ["hod", "faculty"].includes(req.user!.role) ? req.user!.departmentId : undefined);
+  const eligible = await validateStudents(
+    req.body.eligibleStudents,
+    String(ex!.collegeId),
+    ["hod", "faculty"].includes(req.user!.role) ? req.user!.departmentId : undefined,
+    req.user!.role === "super_admin",
+  );
   const computedDurationMin = Math.max(1, Math.round((req.body.endTime.getTime() - req.body.startTime.getTime()) / 60000));
   const body = { ...req.body, durationMin: computedDurationMin, totalMarks, policy: { ...(req.body.policy ?? {}), requireScreen: false } }; delete body.collegeId;
   if (req.user!.role === "hod" || req.user!.role === "faculty") delete body.departmentId;
@@ -291,7 +302,7 @@ r.put("/:id/assign", requireRole(...staff), validate(assignSchema), ah(async (re
   verifyResourceOwnership(req.user!, ex);
   const { userIds, mode } = req.body as z.infer<typeof assignSchema>;
   const deptGuard = ["hod", "faculty"].includes(req.user!.role) ? req.user!.departmentId : undefined;
-  const unique = mode === "remove" ? [...new Set(userIds)] : await validateStudents(userIds, String(ex!.collegeId), deptGuard);
+  const unique = mode === "remove" ? [...new Set(userIds)] : await validateStudents(userIds, String(ex!.collegeId), deptGuard, req.user!.role === "super_admin");
   if (mode === "remove" && unique.some(id => !mongoose.isValidObjectId(id))) throw new ApiError(400, "INVALID_USER_ID", "Invalid user ID");
   const prevIds = ex!.eligibleStudents.map(String), prevSet = new Set(prevIds), targetSet = new Set(unique);
   const nextIds = mode === "replace" ? unique : mode === "add" ? [...new Set([...prevIds, ...unique])] : prevIds.filter(id => !targetSet.has(id));
@@ -394,10 +405,15 @@ r.get("/:id/paper", requireRole(...staff), ah(async (req, res) => {
 r.get("/available", requirePermission("exam:take"), ah(async (req, res) => {
   const u = await User.findById(req.user!.id).select("collegeId departmentId year");
   const exams = await Exam.find({
-    collegeId: u!.collegeId, published: true, deletedAt: { $exists: false }, endTime: { $gt: new Date() },
+    published: true, deletedAt: { $exists: false }, endTime: { $gt: new Date() },
     $or: [
       { eligibleStudents: u!._id },
-      { eligibleStudents: { $size: 0 }, $or: [{ departmentId: null }, { departmentId: { $exists: false } }, ...(u?.departmentId ? [{ departmentId: u.departmentId }] : [])], ...(u?.year != null ? { $or: [{ year: null }, { year: { $exists: false } }, { year: u.year }] } : {}) },
+      {
+        collegeId: u!.collegeId,
+        eligibleStudents: { $size: 0 },
+        $or: [{ departmentId: null }, { departmentId: { $exists: false } }, ...(u?.departmentId ? [{ departmentId: u.departmentId }] : [])],
+        ...(u?.year != null ? { $or: [{ year: null }, { year: { $exists: false } }, { year: u.year }] } : {}),
+      },
     ],
   }).sort({ startTime: 1 }).select("title description mode startTime endTime durationMin totalMarks maxAttempts policy.requireCamera policy.requireMic policy.requireSEB");
   const counts = await Attempt.aggregate([
@@ -431,7 +447,9 @@ r.get("/:id/live", requireRole(...staff), ah(async (req, res) => {
 // ================= attempts =================
 r.post("/:id/start", requirePermission("exam:take"), validate(z.object({ consent: z.boolean().optional() })), ah(async (req, res) => {
   const exam = await Exam.findOne({ _id: req.params.id, published: true, deletedAt: { $exists: false } });
-  verifyResourceOwnership(req.user!, exam, { requireDeptMatch: false });
+  const explicitStu = req.user!.role === "student" && exam?.eligibleStudents?.some(s => String(s) === req.user!.id);
+  if (!explicitStu) verifyResourceOwnership(req.user!, exam, { requireDeptMatch: false });
+  if (!exam) throw new ApiError(404, "NOT_FOUND", "Exam not found");
   const now = new Date();
   if (now < exam!.startTime) throw new ApiError(403, "NOT_STARTED", "Exam has not started");
   if (now >= exam!.endTime) throw new ApiError(403, "ENDED", "Exam has ended");

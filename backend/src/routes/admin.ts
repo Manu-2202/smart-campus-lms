@@ -185,7 +185,14 @@ r.get("/users", requireRole(...staff), ah(async (req, res) => {
   if (req.query.year) q.year = Number(req.query.year);
   if (req.query.search) {
     const s = String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    q.$or = [{ name: new RegExp(s, "i") }, { email: new RegExp(s, "i") }, { rollNo: new RegExp(s, "i") }];
+    const rx = new RegExp(s, "i");
+    const matchedCols = await College.find({ $or: [{ name: rx }, { code: rx }], deletedAt: { $exists: false } }).select("_id");
+    q.$or = [
+      { name: rx },
+      { email: rx },
+      { rollNo: rx },
+      ...(matchedCols.length ? [{ collegeId: { $in: matchedCols.map(c => c._id) } }] : []),
+    ];
   }
   const [items, total] = await Promise.all([
     User.find(q).sort({ createdAt: -1 }).skip(skip).limit(pageSize).populate("collegeId", "name code").populate("departmentId", "name code"),

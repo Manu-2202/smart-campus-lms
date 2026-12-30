@@ -169,6 +169,18 @@ test("Security: College A Faculty cannot assign College B students or access Col
   const assignForeign = await fac.req("PUT", `/api/examinations/${examA._id}/assign`, { userIds: [String(stuB._id)], mode: "add" });
   assert.equal(assignForeign.status, 403);
   assert.equal((await fac.req("GET", `/api/admin/users?collegeId=${colB._id}`)).status, 403);
+
+  // Super Admin can search users across all tutors (including by tutor/college name) and assign across tutors
+  const sa = new Client(); await sa.login("super@lms.test", "TestPass1234!");
+  const saSearch = await sa.req("GET", "/api/admin/users?role=student&search=BETA");
+  assert.equal(saSearch.status, 200);
+  assert.ok(saSearch.json.data.some((u: any) => String(u._id) === String(stuB._id)));
+  assert.equal((await sa.req("PUT", `/api/examinations/${examA._id}/assign`, { userIds: [String(stuB._id)], mode: "add" })).status, 200);
+  const stuBc = new Client(); await stuBc.login("stuB1@lms.test", "TestPass1234!");
+  const availB = await stuBc.req("GET", "/api/examinations/available");
+  assert.ok(availB.json.data.some((e: any) => String(e._id) === String(examA._id)));
+  // Restore examA eligibility to original state
+  assert.equal((await sa.req("PUT", `/api/examinations/${examA._id}/assign`, { userIds: [String(stuB._id)], mode: "remove" })).status, 200);
 });
 
 test("Security: Unauthorized video and uploaded PDF URLs do not expose College A files to College B", async () => {

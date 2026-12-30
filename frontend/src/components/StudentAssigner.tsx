@@ -7,13 +7,29 @@ export function StudentAssigner({ selected, onChange, collegeId, maxHeight = "ma
   const { data: students = [], isLoading } = useQuery({
     queryKey: ["students-list", collegeId ?? "all"],
     queryFn: () => get("/admin/users", { role: "student", ...(collegeId ? { collegeId } : {}), pageSize: 500 }),
+    refetchOnMount: "always",
   });
 
+  const qTrim = search.trim();
+  const { data: remoteSearch = [] } = useQuery({
+    queryKey: ["students-search", collegeId ?? "all", qTrim],
+    queryFn: () => get("/admin/users", { role: "student", ...(collegeId ? { collegeId } : {}), search: qTrim, pageSize: 100 }),
+    enabled: qTrim.length >= 2 && students.length >= 500,
+  });
+
+  const allStudents = useMemo(() => {
+    if (!remoteSearch.length) return students;
+    const map = new Map<string, any>();
+    for (const s of students) map.set(s._id, s);
+    for (const s of remoteSearch) map.set(s._id, s);
+    return [...map.values()];
+  }, [students, remoteSearch]);
+
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return students;
+    const q = qTrim.toLowerCase();
+    if (!q) return allStudents;
     const terms = q.split(/\s+/).filter(Boolean);
-    return students.filter((u: any) => {
+    return allStudents.filter((u: any) => {
       const haystack = [
         u.name,
         u.email,
@@ -30,7 +46,7 @@ export function StudentAssigner({ selected, onChange, collegeId, maxHeight = "ma
         .toLowerCase();
       return terms.every(t => haystack.includes(t));
     });
-  }, [students, search]);
+  }, [allStudents, qTrim]);
 
   const selSet = useMemo(() => new Set(selected), [selected]);
   const toggle = (id: string) => onChange(selSet.has(id) ? selected.filter(x => x !== id) : [...selected, id]);

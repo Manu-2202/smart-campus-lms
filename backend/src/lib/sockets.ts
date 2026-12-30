@@ -97,6 +97,20 @@ export function initSockets(server: http.Server) {
     relay("webrtc:answer");
     relay("webrtc:ice");
     relay("interview:media-state");
+    relay("interview:hand");
+
+    s.on("interview:chat", (d: { interviewId: string; text: string }) => {
+      const room = `interview:${d?.interviewId}`;
+      if ((s.data as any).interviewRoom === room && d?.text?.trim()) {
+        io?.to(room).emit("interview:chat", {
+          id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          name: u.name,
+          role: u.role,
+          text: d.text.trim().slice(0, 500),
+          at: new Date().toISOString(),
+        });
+      }
+    });
 
     // Live Camera Monitoring (WebRTC peer-to-peer stream to authorized staff; zero recording/storage)
     s.on("cam:register", async (payload: { kind: "exam" | "interview"; sessionId: string }, cb?: (r: any) => void) => {

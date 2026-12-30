@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { io, Socket } from "socket.io-client";
 import {
-  AlertTriangle, Camera, CameraOff, Copy, Hand, Maximize2, MessageSquare, Mic, MicOff,
-  Minimize2, MonitorUp, PhoneOff, Radio, Send, Users, Video, X,
+  AlertTriangle, CameraOff, Copy, Hand, MicOff, MonitorUp, Radio, Send,
 } from "lucide-react";
 import { get, send, uploadRaw } from "../lib/api";
 import { isStaff, useAuth } from "../lib/auth";
-import { StatusBadge, fmt, useToast } from "../components/ui";
+import { useToast } from "../components/ui";
+import {
+  MeetBottomBar, MeetLobby, MeetMobileHeader, MeetSideDrawer, fmtMeetClockSec,
+} from "../components/GoogleMeetPrimitives";
 
 type PeerTile = {
   socketId: string;
@@ -22,15 +24,6 @@ type PeerTile = {
   hand?: boolean;
   iceState?: RTCIceConnectionState;
 };
-
-function fmtClockSec(sec: number) {
-  const s = Math.max(0, Math.floor(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
-}
 
 function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: string }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -65,7 +58,7 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
   };
 
   return (
-    <div className={`relative overflow-hidden rounded-2xl border border-white/10 bg-[#2c2d30] ${className}`}>
+    <div className={`relative overflow-hidden rounded-2xl border border-white/10 bg-[#3c4043] ${className}`}>
       <video
         ref={ref}
         autoPlay
@@ -75,19 +68,19 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
         className={`h-full w-full ${tile.sharing ? "object-contain bg-black" : "object-cover"}`}
       />
       {!showVideo && (
-        <div className="absolute inset-0 grid place-items-center bg-[#2c2d30] text-slate-200">
-          <div className="grid h-16 w-16 place-items-center rounded-full bg-indigo-600/35 text-xl font-bold text-indigo-200 ring-2 ring-indigo-400/30">
+        <div className="absolute inset-0 grid place-items-center bg-[#3c4043] text-slate-200">
+          <div className="grid h-16 w-16 place-items-center rounded-full bg-[#8ab4f8]/25 text-xl font-medium text-[#8ab4f8] ring-2 ring-[#8ab4f8]/30">
             {tile.name.slice(0, 2).toUpperCase()}
           </div>
         </div>
       )}
       {tile.sharing && (
-        <div className="absolute left-2.5 top-2.5 flex items-center gap-1 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow">
-          <MonitorUp size={11} /> Presenting
+        <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-[#202124]/85 px-3 py-1 text-[11px] font-medium text-[#8ab4f8] backdrop-blur-md shadow">
+          <MonitorUp size={12} /> {tile.name} is presenting
         </div>
       )}
       {(tile.iceState === "disconnected" || tile.iceState === "failed") && (
-        <div className="absolute left-2.5 top-9 rounded-md bg-amber-500/90 px-2 py-0.5 text-[10px] font-semibold text-slate-950 shadow">
+        <div className="absolute left-3 top-11 rounded-full bg-amber-500/90 px-2.5 py-0.5 text-[10px] font-semibold text-slate-950 shadow">
           Reconnecting stream…
         </div>
       )}
@@ -101,22 +94,22 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
             }
             setAutoplayMuted(false);
           }}
-          className="absolute right-2.5 bottom-2.5 z-20 rounded-full bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-lg hover:bg-indigo-500"
+          className="absolute right-3 bottom-3 z-20 rounded-full bg-[#8ab4f8] px-3 py-1 text-[11px] font-medium text-[#202124] shadow-lg hover:bg-[#aecbfa]"
         >
-          Tap to Unmute Audio
+          Tap to Unmute
         </button>
       )}
       {tile.hand && (
-        <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 shadow">
+        <div className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-[#8ab4f8] px-2.5 py-0.5 text-[11px] font-semibold text-[#202124] shadow">
           <Hand size={12} /> Hand
         </div>
       )}
-      <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 rounded-lg bg-black/65 px-2.5 py-1 text-xs text-white backdrop-blur-sm max-w-[85%]">
+      <div className="absolute bottom-2.5 left-3 flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1 text-xs text-[#e8eaed] backdrop-blur-sm max-w-[85%]">
         <span className="truncate font-medium">{tile.name}</span>
         {tile.role !== "student" && (
-          <span className="rounded bg-indigo-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-100">Host</span>
+          <span className="rounded-full bg-[#8ab4f8]/20 px-1.5 py-0.5 text-[10px] font-medium text-[#8ab4f8]">Host</span>
         )}
-        {!tile.mic && <MicOff size={12} className="shrink-0 text-red-400" />}
+        {!tile.mic && <MicOff size={12} className="shrink-0 text-[#ea4335]" />}
       </div>
     </div>
   );
@@ -130,6 +123,7 @@ function SelfVideo({
   name,
   isHost,
   isPip,
+  compact,
 }: {
   stream: MediaStream | null;
   camOn: boolean;
@@ -138,6 +132,7 @@ function SelfVideo({
   name: string;
   isHost: boolean;
   isPip: boolean;
+  compact?: boolean;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
@@ -147,33 +142,35 @@ function SelfVideo({
       el.srcObject = stream;
     }
     if (stream) el.play().catch(() => {});
-  }, [stream, camOn, isPip]);
+  }, [stream, camOn, isPip, compact]);
 
   return (
     <div
       className={
         isPip
-          ? "overflow-hidden rounded-2xl border-2 border-white/20 bg-[#2c2d30] shadow-2xl aspect-[3/4] w-28 sm:w-32 relative"
-          : "relative h-full min-h-[210px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#2c2d30] aspect-video"
+          ? "overflow-hidden rounded-2xl border border-white/20 bg-[#3c4043] shadow-2xl aspect-video w-32 sm:w-48 md:w-56 relative"
+          : compact
+            ? "relative h-28 w-44 sm:w-full sm:aspect-video shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-[#3c4043]"
+            : "relative h-full min-h-[210px] w-full overflow-hidden rounded-2xl border border-white/10 bg-[#3c4043] aspect-video"
       }
     >
-      <video ref={ref} autoPlay muted playsInline className="h-full w-full object-cover" />
+      <video ref={ref} autoPlay muted playsInline className="h-full w-full -scale-x-100 object-cover" />
       {(!camOn || !stream) && (
-        <div className="absolute inset-0 grid place-items-center bg-[#2c2d30] text-slate-200">
-          <div className={`grid place-items-center rounded-full bg-indigo-600/35 font-bold text-indigo-200 ring-2 ring-indigo-400/30 ${isPip ? "h-10 w-10 text-sm" : "h-16 w-16 text-xl"}`}>
+        <div className="absolute inset-0 grid place-items-center bg-[#3c4043] text-slate-200">
+          <div className={`grid place-items-center rounded-full bg-[#8ab4f8]/25 font-medium text-[#8ab4f8] ring-2 ring-[#8ab4f8]/30 ${isPip ? "h-10 w-10 text-sm" : "h-16 w-16 text-xl"}`}>
             {(name || "ME").slice(0, 2).toUpperCase()}
           </div>
         </div>
       )}
       {handRaised && (
-        <div className="absolute right-2 top-2 flex items-center gap-1 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-slate-950">
+        <div className="absolute right-2 top-2 flex items-center gap-1 rounded-full bg-[#8ab4f8] px-2 py-0.5 text-[10px] font-semibold text-[#202124]">
           <Hand size={11} /> {!isPip && "Hand"}
         </div>
       )}
-      <div className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-lg bg-black/65 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm max-w-[88%]">
+      <div className="absolute bottom-2 left-2.5 flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-0.5 text-[11px] text-[#e8eaed] backdrop-blur-sm max-w-[88%]">
         <span className="truncate font-medium">{isPip ? "You" : `${name} (You)`}</span>
-        {!isPip && isHost && <span className="rounded bg-indigo-500/40 px-1.5 py-0.5 text-[10px] text-indigo-100">Host</span>}
-        {!micOn && <MicOff size={11} className="shrink-0 text-red-400" />}
+        {!isPip && isHost && <span className="rounded-full bg-[#8ab4f8]/20 px-1.5 py-0.5 text-[10px] text-[#8ab4f8]">Host</span>}
+        {!micOn && <MicOff size={11} className="shrink-0 text-[#ea4335]" />}
       </div>
     </div>
   );
@@ -195,9 +192,10 @@ export default function LiveClassRoom() {
   const [sharing, setSharing] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
-  const [isDesktop, setIsDesktop] = useState(() => typeof window !== "undefined" ? window.innerWidth >= 768 : true);
-  const [sideOpen, setSideOpen] = useState(() => typeof window !== "undefined" ? window.innerWidth >= 768 : false);
-  const [sideTab, setSideTab] = useState<"chat" | "participants">("chat");
+  const [sideOpen, setSideOpen] = useState(false);
+  const [sideTab, setSideTab] = useState<"chat" | "participants" | "details">("chat");
+  const [lobbyStream, setLobbyStream] = useState<MediaStream | null>(null);
+  const lobbyStreamRef = useRef<MediaStream | null>(null);
   const [unreadChat, setUnreadChat] = useState(0);
   const sideOpenRef = useRef(sideOpen);
   const sideTabRef = useRef(sideTab);
@@ -251,11 +249,36 @@ export default function LiveClassRoom() {
   useEffect(() => { micOnRef.current = micOn; }, [micOn]);
   useEffect(() => { camOnRef.current = camOn; }, [camOn]);
   useEffect(() => { sharingRef.current = sharing; }, [sharing]);
-  useEffect(() => {
-    const onResize = () => setIsDesktop(window.innerWidth >= 768);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+
+  const acquirePreviewMedia = async () => {
+    try {
+      let stream: MediaStream | null = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 854, max: 960 }, height: { ideal: 480, max: 540 }, frameRate: { ideal: 24, max: 30 }, facingMode: "user" },
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false,
+          }).catch(() => null);
+        }
+      }
+      lobbyStreamRef.current?.getTracks().forEach(t => t.stop());
+      lobbyStreamRef.current = stream;
+      setLobbyStream(stream);
+      const hasCam = !!stream?.getVideoTracks().length;
+      const hasMic = !!stream?.getAudioTracks().length;
+      setCamOn(hasCam);
+      setMicOn(hasMic);
+      camOnRef.current = hasCam;
+      micOnRef.current = hasMic;
+    } catch { /* ignore */ }
+  };
 
   useEffect(() => {
     if (!me) return;
@@ -263,6 +286,17 @@ export default function LiveClassRoom() {
       .then(setCls)
       .catch((e: any) => setErr(e?.message || "Failed to load online class"));
   }, [classId, me]);
+
+  useEffect(() => {
+    if (!me || joined) return;
+    void acquirePreviewMedia();
+    return () => {
+      if (!joined && lobbyStreamRef.current) {
+        lobbyStreamRef.current.getTracks().forEach(t => t.stop());
+        lobbyStreamRef.current = null;
+      }
+    };
+  }, [me]); // eslint-disable-line
 
   useEffect(() => {
     if (!joined) {
@@ -632,27 +666,33 @@ export default function LiveClassRoom() {
       socketRef.current = null;
       setPeers({});
 
-      let stream: MediaStream | null = null;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 854, max: 960 }, height: { ideal: 480, max: 540 }, frameRate: { ideal: 24, max: 30 }, facingMode: "user" },
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-      } catch {
+      let stream: MediaStream | null = lobbyStreamRef.current;
+      lobbyStreamRef.current = null;
+      setLobbyStream(null);
+      if (!stream) {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 854, max: 960 }, height: { ideal: 480, max: 540 }, frameRate: { ideal: 24, max: 30 }, facingMode: "user" },
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
         } catch {
           try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-              video: false,
-            });
+            stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
           } catch {
-            stream = null;
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                video: false,
+              });
+            } catch {
+              stream = null;
+            }
           }
         }
       }
 
+      stream?.getVideoTracks().forEach(t => { t.enabled = camOnRef.current; });
+      stream?.getAudioTracks().forEach(t => { t.enabled = micOnRef.current; });
       localStreamRef.current = stream;
       const curCam = !!stream?.getVideoTracks().some(t => t.enabled);
       const curMic = !!stream?.getAudioTracks().some(t => t.enabled);
@@ -891,18 +931,22 @@ export default function LiveClassRoom() {
 
   const toggleMic = () => {
     const next = !micOn;
-    localStreamRef.current?.getAudioTracks().forEach(t => { t.enabled = next; });
+    (joined ? localStreamRef.current : lobbyStreamRef.current)?.getAudioTracks().forEach(t => { t.enabled = next; });
     micOnRef.current = next;
     setMicOn(next);
-    socketRef.current?.emit("class:media-state", { classId, mic: next, cam: camOnRef.current, sharing: sharingRef.current });
+    if (joined) {
+      socketRef.current?.emit("class:media-state", { classId, mic: next, cam: camOnRef.current, sharing: sharingRef.current });
+    }
   };
 
   const toggleCam = () => {
     const next = !camOn;
-    localStreamRef.current?.getVideoTracks().forEach(t => { t.enabled = next; });
+    (joined ? localStreamRef.current : lobbyStreamRef.current)?.getVideoTracks().forEach(t => { t.enabled = next; });
     camOnRef.current = next;
     setCamOn(next);
-    socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: next, sharing: sharingRef.current });
+    if (joined) {
+      socketRef.current?.emit("class:media-state", { classId, mic: micOnRef.current, cam: next, sharing: sharingRef.current });
+    }
   };
 
   const toggleHand = () => {
@@ -1015,7 +1059,7 @@ export default function LiveClassRoom() {
   const shareUrl = `${window.location.origin}/class/${classId}`;
 
   if (loading) {
-    return <div className="grid min-h-screen place-items-center bg-[#0B1120] text-sm text-slate-300">Checking session…</div>;
+    return <div className="grid min-h-screen place-items-center bg-[#202124] text-sm text-[#e8eaed]">Checking session…</div>;
   }
   if (!me) {
     return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname)}`} replace />;
@@ -1023,145 +1067,111 @@ export default function LiveClassRoom() {
 
   if (err && !joined) {
     return (
-      <div className="grid min-h-screen place-items-center bg-[#0B1120] p-4 text-white">
-        <div className="card max-w-md space-y-3 text-center">
-          <p className="text-sm font-medium text-red-500">{err}</p>
-          <button className="btn w-full" onClick={() => nav("/online-classes")}>Back to Online Classes</button>
+      <div className="grid min-h-screen place-items-center bg-[#202124] p-4 text-white">
+        <div className="w-full max-w-md rounded-2xl bg-[#292a2d] border border-white/10 p-6 space-y-4 text-center shadow-2xl">
+          <p className="text-sm font-medium text-red-400">{err}</p>
+          <button
+            type="button"
+            className="w-full rounded-full bg-[#8ab4f8] py-2.5 text-sm font-medium text-[#202124] hover:bg-[#aecbfa]"
+            onClick={() => nav("/online-classes")}
+          >
+            Back to Online Classes
+          </button>
         </div>
       </div>
     );
   }
 
   if (!cls) {
-    return <div className="grid min-h-screen place-items-center bg-[#0B1120] text-sm text-slate-300">Loading classroom…</div>;
+    return <div className="grid min-h-screen place-items-center bg-[#202124] text-sm text-[#e8eaed]">Loading classroom…</div>;
   }
 
   if (!joined) {
     return (
-      <div className="grid min-h-screen place-items-center bg-[#0B1120] p-4">
-        <div className="card w-full max-w-lg space-y-5 shadow-2xl">
-          <div className="flex items-center gap-3">
-            <div className="grid h-11 w-11 place-items-center rounded-2xl bg-indigo-600 text-white"><Video size={22} /></div>
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">Smart Campus Live Classroom</span>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white">{cls.title}</h2>
-            </div>
+      <MeetLobby
+        badge="Live Classroom"
+        title={cls.title}
+        stream={lobbyStream}
+        micOn={micOn}
+        camOn={camOn}
+        onToggleMic={toggleMic}
+        onToggleCam={toggleCam}
+        onRetryMedia={() => void acquirePreviewMedia()}
+        mediaError={err}
+        primaryLabel={staff ? "Launch class now" : "Join now"}
+        onJoin={joinClass}
+        onBack={() => {
+          lobbyStreamRef.current?.getTracks().forEach(t => t.stop());
+          lobbyStreamRef.current = null;
+          nav("/online-classes");
+        }}
+        onCopyLink={() => {
+          navigator.clipboard.writeText(shareUrl);
+          toast.success("Classroom link copied", shareUrl);
+        }}
+        userLabel={me?.name}
+        metaRows={[
+          { label: "Tutor / College", value: cls.collegeId?.name ?? "-" },
+          ...(cls.subject ? [{ label: "Subject", value: cls.subject }] : []),
+          { label: "Instructor", value: cls.instructorName || cls.instructor?.name || "-" },
+          { label: "Scheduled", value: `${new Date(cls.scheduledAt).toLocaleString()} (${cls.durationMin || 60} min)` },
+        ]}
+        notice={staff ? (
+          <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+            <Radio size={15} className="shrink-0 text-emerald-400" />
+            <span><b>Auto-Recording Enabled:</b> Joining automatically records and saves the session to <b>Publish Class</b>.</span>
           </div>
-          <div className="space-y-1.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 text-sm dark:border-slate-800 dark:bg-slate-950/50">
-            <div><span className="text-slate-500">Tutor / College:</span> <b>{cls.collegeId?.name ?? "-"}</b></div>
-            {cls.subject && <div><span className="text-slate-500">Subject:</span> <b>{cls.subject}</b></div>}
-            <div><span className="text-slate-500">Instructor:</span> <b>{cls.instructorName || cls.instructor?.name || "-"}</b></div>
-            <div><span className="text-slate-500">Scheduled:</span> <b>{fmt(cls.scheduledAt)}</b> ({cls.durationMin} min)</div>
-            {cls.description && <div className="pt-1 text-xs text-slate-500">{cls.description}</div>}
-          </div>
-          {staff && (
-            <div className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
-              <Radio size={15} className="shrink-0 text-emerald-600" />
-              <span><b>Auto-Recording Enabled:</b> Joining as host automatically records the class and saves it to <b>Publish Class</b> when you end or leave.</span>
-            </div>
-          )}
-          {err && <div className="rounded-xl bg-red-50 p-3 text-xs font-medium text-red-700">{err}</div>}
-          <div className="flex flex-wrap justify-between gap-2">
-            <button
-              type="button"
-              className="btn-ghost text-xs"
-              onClick={() => { navigator.clipboard.writeText(shareUrl); toast.success("Classroom link copied", shareUrl); }}
-            >
-              <Copy size={13} /> Copy Class Link
-            </button>
-            <div className="flex gap-2">
-              <button type="button" className="btn-ghost" onClick={() => nav("/online-classes")}>Back</button>
-              <button type="button" className="btn" onClick={joinClass}>
-                {staff ? "Launch Live Class" : "Join Live Class"}
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+        ) : undefined}
+      />
     );
   }
 
   const peerList = Object.values(peers);
+  const remotePresenter = peerList.find(p => p.sharing);
+  const toggleSidePanel = (tab: "chat" | "participants" | "details" | "eval") => {
+    const resolved = tab === "eval" ? "details" : tab;
+    if (sideOpen && sideTab === resolved) {
+      setSideOpen(false);
+    } else {
+      setSideTab(resolved);
+      setSideOpen(true);
+    }
+  };
 
   return (
-    <div ref={rootRef} className="flex h-[100dvh] flex-col overflow-hidden bg-[#202124] text-white">
-      {/* Compact Google Meet Style Top Bar */}
-      <header className="shrink-0 flex items-center justify-between gap-2 border-b border-white/10 bg-[#202124] px-3 py-2.5 sm:px-5 sm:py-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="hidden sm:grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-indigo-600/25 text-indigo-300">
-            <Video size={16} />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-sm sm:text-base font-semibold">{cls.title}</span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> LIVE
-              </span>
-              {recordingActive && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-red-600/25 px-2 py-0.5 text-[10px] font-semibold text-red-300 ring-1 ring-red-500/40">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
-                  REC
-                </span>
-              )}
-              {savingRec && (
-                <span className="rounded-full bg-amber-500/25 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                  Saving…
-                </span>
-              )}
-            </div>
-            <div className="text-[11px] text-slate-400 truncate">
-              {cls.collegeId?.name} · {peerList.length + 1} participant{peerList.length ? "s" : ""} · {fmtClockSec(elapsedSec)}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={() => { navigator.clipboard.writeText(shareUrl); toast.success("Link copied — share with others", shareUrl); }}
-            className="rounded-full border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 inline-flex items-center gap-1.5"
-            title="Copy class link"
-          >
-            <Copy size={13} />
-            <span className="hidden sm:inline">Share</span>
-          </button>
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            className="hidden sm:inline-flex rounded-full border border-white/15 bg-white/5 p-2 text-slate-200 hover:bg-white/10"
-            title="Toggle fullscreen"
-          >
-            {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
-          <button
-            type="button"
-            onClick={() => { setSideTab("participants"); setSideOpen(o => (sideOpen && sideTab === "participants" ? false : true)); }}
-            className="relative rounded-full border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 inline-flex items-center gap-1"
-            title="Participants"
-          >
-            <Users size={14} />
-            <span className="tabular-nums">{peerList.length + 1}</span>
-          </button>
-        </div>
-      </header>
+    <div ref={rootRef} className="flex h-[100dvh] flex-col overflow-hidden bg-[#202124] text-[#e8eaed]">
+      <MeetMobileHeader
+        title={cls.title}
+        subtitle={cls.collegeId?.name}
+        recording={recordingActive}
+        timerLabel={fmtMeetClockSec(elapsedSec)}
+        peopleCount={peerList.length + 1}
+        fullscreen={fullscreen}
+        onToggleFullscreen={toggleFullscreen}
+        onCopyLink={() => { navigator.clipboard.writeText(shareUrl); toast.success("Link copied", shareUrl); }}
+        onOpenPeople={() => toggleSidePanel("participants")}
+        extraBadge={savingRec ? (
+          <span className="rounded-full bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">Saving…</span>
+        ) : undefined}
+      />
 
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Main Google Meet Video Stage */}
-        <div className="flex flex-1 flex-col justify-between p-2.5 sm:p-4 md:p-5 overflow-hidden">
+        <div className="flex flex-1 flex-col justify-between min-w-0 p-2.5 sm:p-4 overflow-hidden">
           {overtimeStage === 1 && (
             <div className="mb-2.5 shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs text-amber-100">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle size={15} className="shrink-0 text-amber-400" />
                 <span>
-                  <b>1st Warning:</b> Scheduled class time completed. 2nd warning in <b className="font-mono">{fmtClockSec(overtimeCountdownSec)}</b> before auto-hangup.
-                  {autoSavedAtEnd && <span className="ml-2 rounded bg-emerald-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">Auto-recording saved to Publish Class</span>}
+                  <b>1st Warning:</b> Scheduled class time completed. 2nd warning in <b className="font-mono">{fmtMeetClockSec(overtimeCountdownSec)}</b> before auto-hangup.
+                  {autoSavedAtEnd && <span className="ml-2 rounded bg-emerald-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">Auto-recording saved</span>}
                 </span>
               </div>
               {staff && (
                 <button
                   type="button"
                   onClick={() => void handleLeaveOrEnd(true)}
-                  className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                  className="rounded-full bg-amber-500 px-3 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
                 >
                   End Class Now
                 </button>
@@ -1181,7 +1191,7 @@ export default function LiveClassRoom() {
                 <button
                   type="button"
                   onClick={() => void handleLeaveOrEnd(true)}
-                  className="rounded-lg bg-red-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-red-400"
+                  className="rounded-full bg-[#ea4335] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#d93025]"
                 >
                   End &amp; Save Now
                 </button>
@@ -1189,231 +1199,203 @@ export default function LiveClassRoom() {
             </div>
           )}
 
-          <div className="relative flex-1 min-h-0 flex flex-col justify-center overflow-y-auto">
-            {sharing && (
-              <div className="mb-3 overflow-hidden rounded-2xl border border-indigo-500/40 bg-black shrink-0">
-                <div className="flex items-center justify-between bg-[#2c2d30] px-3 py-1.5 text-xs text-indigo-300">
-                  <span>Presenting Screen (Recording)</span>
-                  <button type="button" onClick={toggleScreenShare} className="font-semibold text-red-400 hover:underline">Stop</button>
-                </div>
-                <video ref={screenPreviewRef} autoPlay muted playsInline className="max-h-[48vh] w-full object-contain bg-black" />
-              </div>
-            )}
-
-            {/* Single-mount Responsive Stage (prevents duplicate video refs & preserves mobile PiP) */}
-            {peerList.length === 1 && !sharing ? (
-              isDesktop ? (
-                <div className="grid grid-cols-2 gap-4 items-center max-w-5xl mx-auto w-full">
-                  <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
-                  <PeerVideo tile={peerList[0]} className="aspect-video w-full" />
-                </div>
-              ) : (
-                <div className="relative h-full w-full">
-                  <PeerVideo tile={peerList[0]} className="h-full w-full min-h-[300px]" />
-                  <div className="absolute bottom-3 right-3 z-10">
-                    <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip />
+          <div className="relative flex-1 min-h-0 flex flex-col justify-center overflow-hidden">
+            {sharing ? (
+              <div className="flex h-full min-h-0 flex-col lg:flex-row gap-3">
+                <div className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-black">
+                  <div className="flex items-center justify-between bg-[#3c4043]/90 px-4 py-2 text-xs text-[#e8eaed]">
+                    <span className="flex items-center gap-2 font-medium text-[#8ab4f8]">
+                      <MonitorUp size={14} /> You are presenting your screen
+                    </span>
+                    <button
+                      type="button"
+                      onClick={toggleScreenShare}
+                      className="rounded-full bg-[#8ab4f8] px-3 py-1 text-[11px] font-semibold text-[#202124] hover:bg-[#aecbfa]"
+                    >
+                      Stop presenting
+                    </button>
                   </div>
+                  <video ref={screenPreviewRef} autoPlay muted playsInline className="flex-1 min-h-0 w-full object-contain bg-black" />
                 </div>
-              )
-            ) : peerList.length === 0 && !sharing ? (
-              <div className="mx-auto w-full max-w-3xl h-full max-h-[540px] flex items-center justify-center">
+                <div className="flex lg:w-60 shrink-0 lg:flex-col gap-2.5 overflow-x-auto lg:overflow-y-auto pb-1 lg:pb-0">
+                  <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} compact />
+                  {peerList.map(p => (
+                    <PeerVideo key={p.socketId} tile={p} className="h-28 w-44 lg:h-auto lg:w-full aspect-video shrink-0" />
+                  ))}
+                </div>
+              </div>
+            ) : remotePresenter ? (
+              <div className="flex h-full min-h-0 flex-col lg:flex-row gap-3">
+                <PeerVideo key={remotePresenter.socketId} tile={remotePresenter} className="flex-1 min-h-0 w-full" />
+                <div className="flex lg:w-60 shrink-0 lg:flex-col gap-2.5 overflow-x-auto lg:overflow-y-auto pb-1 lg:pb-0">
+                  <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} compact />
+                  {peerList
+                    .filter(p => p.socketId !== remotePresenter.socketId)
+                    .map(p => (
+                      <PeerVideo key={p.socketId} tile={p} className="h-28 w-44 lg:h-auto lg:w-full aspect-video shrink-0" />
+                    ))}
+                </div>
+              </div>
+            ) : peerList.length === 1 ? (
+              <div className="relative h-full w-full">
+                <PeerVideo tile={peerList[0]} className="h-full w-full" />
+                <div className="absolute bottom-3 right-3 z-10">
+                  <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip />
+                </div>
+              </div>
+            ) : peerList.length === 0 ? (
+              <div className="relative mx-auto h-full w-full max-w-4xl flex items-center justify-center">
                 <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
+                {staff && (
+                  <div className="hidden sm:flex absolute bottom-4 left-4 items-center gap-3 rounded-2xl bg-[#292a2d]/95 border border-white/10 px-4 py-3 text-xs shadow-2xl backdrop-blur-md">
+                    <div>
+                      <div className="font-medium text-white">Your class is ready</div>
+                      <div className="text-[11px] text-[#9aa0a6]">Share this link so students can join</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { navigator.clipboard.writeText(shareUrl); toast.success("Link copied", shareUrl); }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#8ab4f8] px-3 py-1.5 font-medium text-[#202124] hover:bg-[#aecbfa]"
+                    >
+                      <Copy size={12} /> Copy
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
-              (() => {
-                const presenter = peerList.find(p => p.sharing);
-                const others = presenter ? peerList.filter(p => p.socketId !== presenter.socketId) : peerList;
-                return presenter ? (
-                  <div className="flex flex-col gap-3 w-full">
-                    <PeerVideo key={presenter.socketId} tile={presenter} className="aspect-video w-full max-h-[56vh] mx-auto" />
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3 w-full items-center">
-                      <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
-                      {others.map(p => <PeerVideo key={p.socketId} tile={p} className="aspect-video w-full" />)}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4 w-full items-center">
-                    <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
-                    {peerList.map(p => <PeerVideo key={p.socketId} tile={p} className="aspect-video w-full" />)}
-                  </div>
-                );
-              })()
+              <div className={`grid gap-2.5 sm:gap-3 w-full h-full items-center ${peerList.length <= 3 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"}`}>
+                <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
+                {peerList.map(p => <PeerVideo key={p.socketId} tile={p} className="aspect-video w-full h-full max-h-[380px]" />)}
+              </div>
             )}
-          </div>
-
-          {/* Google Meet Style Floating Bottom Control Bar */}
-          <div className="shrink-0 pt-2.5 sm:pt-3 flex justify-center">
-            <div className="flex items-center justify-center gap-2 sm:gap-3 rounded-full border border-white/10 bg-[#2c2d30]/95 px-3 py-2 sm:px-5 sm:py-2.5 shadow-2xl backdrop-blur-md">
-              <button
-                type="button"
-                onClick={toggleMic}
-                title={micOn ? "Mute microphone" : "Turn on microphone"}
-                className={`grid h-11 w-11 sm:h-12 sm:w-12 place-items-center rounded-full transition ${
-                  micOn ? "bg-[#3c4043] text-white hover:bg-[#4c5156]" : "bg-[#ea4335] text-white hover:bg-red-600"
-                }`}
-              >
-                {micOn ? <Mic size={19} /> : <MicOff size={19} />}
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleCam}
-                title={camOn ? "Turn off camera" : "Turn on camera"}
-                className={`grid h-11 w-11 sm:h-12 sm:w-12 place-items-center rounded-full transition ${
-                  camOn ? "bg-[#3c4043] text-white hover:bg-[#4c5156]" : "bg-[#ea4335] text-white hover:bg-red-600"
-                }`}
-              >
-                {camOn ? <Camera size={19} /> : <CameraOff size={19} />}
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleHand}
-                title={handRaised ? "Lower hand" : "Raise hand"}
-                className={`grid h-11 w-11 sm:h-12 sm:w-12 place-items-center rounded-full transition ${
-                  handRaised ? "bg-amber-400 text-slate-950" : "bg-[#3c4043] text-white hover:bg-[#4c5156]"
-                }`}
-              >
-                <Hand size={19} />
-              </button>
-
-              {staff && (
-                <button
-                  type="button"
-                  onClick={toggleScreenShare}
-                  title={sharing ? "Stop presenting" : "Present screen"}
-                  className={`grid h-11 w-11 sm:h-12 sm:w-12 place-items-center rounded-full transition ${
-                    sharing ? "bg-indigo-600 text-white" : "bg-[#3c4043] text-white hover:bg-[#4c5156]"
-                  }`}
-                >
-                  <MonitorUp size={19} />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSideTab("chat");
-                  setSideOpen(o => (sideOpen && sideTab === "chat" ? false : true));
-                }}
-                title="In-call messages"
-                className={`relative grid h-11 w-11 sm:h-12 sm:w-12 place-items-center rounded-full transition ${
-                  sideOpen && sideTab === "chat" ? "bg-indigo-600 text-white" : "bg-[#3c4043] text-white hover:bg-[#4c5156]"
-                }`}
-              >
-                <MessageSquare size={19} />
-                {unreadChat > 0 && (
-                  <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-indigo-500 px-1 text-[10px] font-bold text-white">
-                    {unreadChat}
-                  </span>
-                )}
-              </button>
-
-              {staff ? (
-                <button
-                  type="button"
-                  disabled={savingRec}
-                  onClick={() => void handleLeaveOrEnd(true)}
-                  className="inline-flex h-11 sm:h-12 items-center gap-1.5 rounded-full bg-[#ea4335] px-4 sm:px-5 text-xs sm:text-sm font-semibold text-white hover:bg-red-600 disabled:opacity-60"
-                  title="End class & save recording"
-                >
-                  <PhoneOff size={18} />
-                  <span>{savingRec ? "Saving…" : "End"}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleLeaveOrEnd(false)}
-                  className="inline-flex h-11 sm:h-12 items-center gap-1.5 rounded-full bg-[#ea4335] px-4 sm:px-5 text-xs sm:text-sm font-semibold text-white hover:bg-red-600"
-                  title="Leave class"
-                >
-                  <PhoneOff size={18} />
-                  <span>Leave</span>
-                </button>
-              )}
-            </div>
           </div>
         </div>
 
-        {/* Responsive Chat & People Panel: Full Overlay Drawer on Mobile, Side Panel on Desktop */}
+        {/* Google Meet Floating Right Side Drawer */}
         {sideOpen && (
-          <aside className="fixed inset-0 z-50 flex flex-col bg-[#202124] md:static md:z-auto md:w-80 md:shrink-0 md:border-l md:border-white/10 md:bg-[#17181b]">
-            <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-2.5">
-              <div className="flex flex-1 items-center gap-1">
+          <MeetSideDrawer
+            title={sideTab === "chat" ? "In-call messages" : sideTab === "participants" ? `People (${peerList.length + 1})` : "Meeting details"}
+            onClose={() => setSideOpen(false)}
+          >
+            <div className="flex items-center gap-1 border-b border-white/10 px-3 py-2">
+              {([
+                ["chat", `Chat (${messages.length})`],
+                ["participants", `People (${peerList.length + 1})`],
+                ["details", "Info"],
+              ] as const).map(([k, lbl]) => (
                 <button
+                  key={k}
                   type="button"
-                  onClick={() => setSideTab("chat")}
-                  className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${sideTab === "chat" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"}`}
+                  onClick={() => setSideTab(k)}
+                  className={`flex-1 rounded-full py-1.5 text-xs font-medium transition ${
+                    sideTab === k ? "bg-[#8ab4f8]/20 text-[#8ab4f8]" : "text-[#9aa0a6] hover:text-white"
+                  }`}
                 >
-                  Chat ({messages.length})
+                  {lbl}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setSideTab("participants")}
-                  className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${sideTab === "participants" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"}`}
-                >
-                  People ({peerList.length + 1})
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSideOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
-                aria-label="Close panel"
-              >
-                <X size={16} />
-              </button>
+              ))}
             </div>
 
             {sideTab === "chat" ? (
               <>
-                <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+                <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
                   {!messages.length ? (
-                    <p className="py-10 text-center text-xs text-slate-400">No messages yet. Say hello!</p>
+                    <p className="py-10 text-center text-xs text-[#9aa0a6]">Messages sent here are visible to everyone in the call.</p>
                   ) : (
                     messages.map(m => (
-                      <div key={m.id} className="rounded-xl bg-[#2c2d30] p-2.5 text-xs">
-                        <div className="font-semibold text-indigo-300">{m.name}</div>
-                        <div className="mt-0.5 text-slate-100 break-words">{m.text}</div>
+                      <div key={m.id} className="rounded-xl bg-[#3c4043]/60 px-3 py-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-[#8ab4f8]">{m.name}</span>
+                          {m.at && <span className="text-[10px] text-[#9aa0a6]">{new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>}
+                        </div>
+                        <div className="mt-1 text-[#e8eaed] break-words">{m.text}</div>
                       </div>
                     ))
                   )}
                 </div>
-                <form onSubmit={sendChat} className="border-t border-white/10 p-3 flex gap-2">
+                <form onSubmit={sendChat} className="border-t border-white/10 p-3 flex items-center gap-2">
                   <input
-                    className="flex-1 rounded-full border border-white/15 bg-[#2c2d30] px-4 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
-                    placeholder="Send a message to everyone…"
+                    className="flex-1 rounded-full border border-white/15 bg-[#3c4043] px-4 py-2 text-xs text-white placeholder-[#9aa0a6] focus:outline-none focus:border-[#8ab4f8]"
+                    placeholder="Send a message to everyone"
                     value={chatText}
                     onChange={e => setChatText(e.target.value)}
                   />
-                  <button type="submit" className="rounded-full bg-indigo-600 p-2.5 text-white hover:bg-indigo-500"><Send size={14} /></button>
+                  <button type="submit" className="grid h-9 w-9 place-items-center rounded-full bg-[#8ab4f8] text-[#202124] hover:bg-[#aecbfa]"><Send size={14} /></button>
                 </form>
               </>
-            ) : (
+            ) : sideTab === "participants" ? (
               <div className="flex-1 overflow-y-auto p-3 space-y-2">
-                <div className="flex items-center justify-between rounded-xl bg-[#2c2d30] px-3 py-2.5 text-xs">
-                  <span className="font-semibold text-white">{me?.name} (You)</span>
-                  <div className="flex items-center gap-1.5 text-slate-300">
-                    {handRaised && <Hand size={12} className="text-amber-400" />}
-                    {!micOn && <MicOff size={12} className="text-red-400" />}
-                    {!camOn && <CameraOff size={12} className="text-slate-400" />}
+                <div className="flex items-center justify-between rounded-xl bg-[#3c4043]/60 px-3 py-2.5 text-xs">
+                  <span className="font-medium text-white">{me?.name} (You)</span>
+                  <div className="flex items-center gap-1.5 text-[#9aa0a6]">
+                    {handRaised && <Hand size={12} className="text-[#8ab4f8]" />}
+                    {!micOn && <MicOff size={12} className="text-[#ea4335]" />}
+                    {!camOn && <CameraOff size={12} />}
                   </div>
                 </div>
                 {peerList.map(p => (
-                  <div key={p.socketId} className="flex items-center justify-between rounded-xl bg-[#2c2d30]/70 px-3 py-2.5 text-xs">
-                    <span className="font-medium text-slate-200">{p.name}</span>
-                    <div className="flex items-center gap-1.5 text-slate-400">
-                      {p.hand && <Hand size={12} className="text-amber-400" />}
-                      {!p.mic && <MicOff size={12} className="text-red-400" />}
+                  <div key={p.socketId} className="flex items-center justify-between rounded-xl bg-[#3c4043]/40 px-3 py-2.5 text-xs">
+                    <span className="font-medium text-[#e8eaed]">{p.name}</span>
+                    <div className="flex items-center gap-1.5 text-[#9aa0a6]">
+                      {p.hand && <Hand size={12} className="text-[#8ab4f8]" />}
+                      {!p.mic && <MicOff size={12} className="text-[#ea4335]" />}
                       {!p.cam && <CameraOff size={12} />}
                     </div>
                   </div>
                 ))}
               </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                <div className="space-y-1">
+                  <div className="text-[#9aa0a6]">Joining info</div>
+                  <div className="rounded-xl bg-[#3c4043]/50 p-3 break-all text-[#e8eaed]">{shareUrl}</div>
+                  <button
+                    type="button"
+                    onClick={() => { navigator.clipboard.writeText(shareUrl); toast.success("Link copied", shareUrl); }}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[#8ab4f8]/15 px-3.5 py-1.5 font-medium text-[#8ab4f8] hover:bg-[#8ab4f8]/25"
+                  >
+                    <Copy size={13} /> Copy joining info
+                  </button>
+                </div>
+                <div className="rounded-xl bg-[#3c4043]/40 p-3 space-y-1.5">
+                  <div><span className="text-[#9aa0a6]">Class:</span> <b className="text-white">{cls.title}</b></div>
+                  <div><span className="text-[#9aa0a6]">College:</span> <b>{cls.collegeId?.name ?? "-"}</b></div>
+                  {cls.subject && <div><span className="text-[#9aa0a6]">Subject:</span> <b>{cls.subject}</b></div>}
+                  <div><span className="text-[#9aa0a6]">Instructor:</span> <b>{cls.instructorName || cls.instructor?.name || "-"}</b></div>
+                </div>
+              </div>
             )}
-          </aside>
+          </MeetSideDrawer>
         )}
       </div>
+
+      <MeetBottomBar
+        title={cls.title}
+        timerLabel={fmtMeetClockSec(elapsedSec)}
+        recording={recordingActive}
+        extraLeft={savingRec ? (
+          <span className="rounded-full bg-amber-500/25 px-2 py-0.5 text-[10px] font-semibold text-amber-200">Saving…</span>
+        ) : undefined}
+        micOn={micOn}
+        camOn={camOn}
+        handRaised={handRaised}
+        sharing={sharing}
+        canShare={staff}
+        onToggleMic={toggleMic}
+        onToggleCam={toggleCam}
+        onToggleHand={toggleHand}
+        onToggleShare={toggleScreenShare}
+        onHangup={() => void handleLeaveOrEnd(staff)}
+        hangupLabel={staff ? (savingRec ? "Saving…" : "End") : "Leave"}
+        hangupTitle={staff ? "End class & save recording" : "Leave class"}
+        hangupDisabled={staff && savingRec}
+        peopleCount={peerList.length + 1}
+        unreadChat={unreadChat}
+        activePanel={sideOpen ? sideTab : ""}
+        onTogglePanel={toggleSidePanel}
+        fullscreen={fullscreen}
+        onToggleFullscreen={toggleFullscreen}
+      />
     </div>
   );
 }

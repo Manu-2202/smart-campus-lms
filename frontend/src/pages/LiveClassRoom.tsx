@@ -20,6 +20,7 @@ type PeerTile = {
   cam: boolean;
   sharing?: boolean;
   hand?: boolean;
+  iceState?: RTCIceConnectionState;
 };
 
 function fmtClockSec(sec: number) {
@@ -38,7 +39,9 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
   useEffect(() => {
     const el = ref.current;
     if (!el || !tile.stream) return;
-    el.srcObject = tile.stream;
+    if (el.srcObject !== tile.stream) {
+      el.srcObject = tile.stream;
+    }
     el.muted = false;
     setAutoplayMuted(false);
     el.play().catch(() => {
@@ -51,6 +54,15 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
   }, [tile.stream, tile.streamVersion, tile.cam, tile.sharing]);
 
   const showVideo = !!tile.stream && (tile.cam || !!tile.sharing);
+  const kickPlay = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.play().catch(() => {
+      el.muted = true;
+      setAutoplayMuted(true);
+      el.play().catch(() => {});
+    });
+  };
 
   return (
     <div className={`relative overflow-hidden rounded-2xl border border-white/10 bg-[#2c2d30] ${className}`}>
@@ -58,6 +70,8 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
         ref={ref}
         autoPlay
         playsInline
+        onLoadedMetadata={kickPlay}
+        onResize={kickPlay}
         className={`h-full w-full ${tile.sharing ? "object-contain bg-black" : "object-cover"}`}
       />
       {!showVideo && (
@@ -70,6 +84,11 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
       {tile.sharing && (
         <div className="absolute left-2.5 top-2.5 flex items-center gap-1 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow">
           <MonitorUp size={11} /> Presenting
+        </div>
+      )}
+      {(tile.iceState === "disconnected" || tile.iceState === "failed") && (
+        <div className="absolute left-2.5 top-9 rounded-md bg-amber-500/90 px-2 py-0.5 text-[10px] font-semibold text-slate-950 shadow">
+          Reconnecting stream…
         </div>
       )}
       {autoplayMuted && (
@@ -210,6 +229,7 @@ export default function LiveClassRoom() {
   const pcsRef = useRef<Record<string, RTCPeerConnection>>({});
   const remoteStreamsRef = useRef<Record<string, MediaStream>>({});
   const iceQueueRef = useRef<Record<string, RTCIceCandidateInit[]>>({});
+  const renegotiatePendingRef = useRef<Record<string, boolean>>({});
   const joiningRef = useRef(false);
 
   // Auto-recording compositor refs (staff/instructor lecture capture)
@@ -586,9 +606,12 @@ export default function LiveClassRoom() {
         name: patch.name ?? existing?.name ?? "Participant",
         role: patch.role ?? existing?.role ?? "student",
         stream: patch.stream ?? existing?.stream,
+        streamVersion: patch.streamVersion ?? existing?.streamVersion,
         mic: patch.mic ?? existing?.mic ?? true,
         cam: patch.cam ?? existing?.cam ?? true,
+        sharing: patch.sharing ?? existing?.sharing ?? false,
         hand: patch.hand ?? existing?.hand ?? false,
+        iceState: patch.iceState ?? existing?.iceState,
       };
       return next;
     });
@@ -604,6 +627,7 @@ export default function LiveClassRoom() {
       pcsRef.current = {};
       remoteStreamsRef.current = {};
       iceQueueRef.current = {};
+      renegotiatePendingRef.current = {};
       try { socketRef.current?.disconnect(); } catch { /* ignore */ }
       socketRef.current = null;
       setPeers({});
@@ -649,7 +673,44 @@ export default function LiveClassRoom() {
         }
       };
 
-      const ensurePc = (peerSocketId: string, meta?: { userId?: string; name?: string; role?: string }) => {
+      const bindLocalTracks = async (pc: RTCPeerConnection) => {
+        const isScreen = sharingRef.current && !!screenStreamRef.current?.getVideoTracks()?.[0];
+        const activeVideo = isScreen
+          ? screenStreamRef.current!.getVideoTracks()[0]
+          : localStreamRef.current?.getVideoTracks()?.[0] ?? null;
+        const activeVideoStream = isScreen ? screenStreamRef.current : localStreamRef.current;
+        if (activeVideo && isScreen) {
+          try { (activeVideo as any).contentHint = "detail"; } catch { /* ignore */ }
+        }
+        const videoTransceivers = pc.getTransceivers().filter(
+          t => t.receiver.track?.kind === "video" || t.sender.track?.kind === "video"
+        );
+        const videoT = videoTransceivers.find(t => t.mid !== null) ?? videoTransceivers[0];
+        if (videoT) {
+          try { videoT.direction = "sendrecv"; } catch { /* ignore */ }
+          await videoT.sender.replaceTrack(activeVideo).catch(() => {});
+        } else if (activeVideo && activeVideoStream) {
+          pc.addTrack(activeVideo, activeVideoStream);
+        } else {
+          pc.addTransceiver("video", { direction: "sendrecv" });
+        }
+
+        const audioTrack = localStreamRef.current?.getAudioTracks()?.[0] ?? null;
+        const audioTransceivers = pc.getTransceivers().filter(
+          t => t.receiver.track?.kind === "audio" || t.sender.track?.kind === "audio"
+        );
+        const audioT = audioTransceivers.find(t => t.mid !== null) ?? audioTransceivers[0];
+        if (audioT) {
+          try { audioT.direction = "sendrecv"; } catch { /* ignore */ }
+          await audioT.sender.replaceTrack(audioTrack).catch(() => {});
+        } else if (audioTrack && localStreamRef.current) {
+          pc.addTrack(audioTrack, localStreamRef.current);
+        } else {
+          pc.addTransceiver("audio", { direction: "sendrecv" });
+        }
+      };
+
+      const createPc = (peerSocketId: string, meta?: { userId?: string; name?: string; role?: string }) => {
         if (meta?.userId && me?._id && String(meta.userId) === String(me._id)) return null;
         if (pcsRef.current[peerSocketId]) return pcsRef.current[peerSocketId];
         const pc = new RTCPeerConnection({
@@ -663,43 +724,26 @@ export default function LiveClassRoom() {
           iceCandidatePoolSize: 2,
         });
         pcsRef.current[peerSocketId] = pc;
-        const activeVideo = sharingRef.current && screenStreamRef.current?.getVideoTracks()?.[0]
-          ? screenStreamRef.current.getVideoTracks()[0]
-          : localStreamRef.current?.getVideoTracks()?.[0];
-        if (activeVideo) {
-          const trackStream = sharingRef.current && screenStreamRef.current ? screenStreamRef.current : localStreamRef.current!;
-          pc.addTrack(activeVideo, trackStream);
-        } else {
-          pc.addTransceiver("video", { direction: "sendrecv" });
-        }
-        const audioTrack = localStreamRef.current?.getAudioTracks()?.[0];
-        if (audioTrack && localStreamRef.current) {
-          pc.addTrack(audioTrack, localStreamRef.current);
-        } else {
-          pc.addTransceiver("audio", { direction: "sendrecv" });
-        }
         pc.ontrack = ev => {
-          let ms = remoteStreamsRef.current[peerSocketId];
-          if (!ms) {
-            ms = new MediaStream();
-            remoteStreamsRef.current[peerSocketId] = ms;
-          }
-          for (const old of ms.getTracks().filter(t => t.kind === ev.track.kind && t.id !== ev.track.id)) {
-            ms.removeTrack(old);
-          }
-          if (!ms.getTracks().some(t => t.id === ev.track.id)) {
-            ms.addTrack(ev.track);
-          }
+          const prevStream = remoteStreamsRef.current[peerSocketId];
+          const keptTracks = prevStream
+            ? prevStream.getTracks().filter(t => t.kind !== ev.track.kind)
+            : [];
+          const nextStream = new MediaStream([...keptTracks, ev.track]);
+          remoteStreamsRef.current[peerSocketId] = nextStream;
           upsertPeer(peerSocketId, {
             userId: meta?.userId,
             name: meta?.name,
             role: meta?.role,
-            stream: ms,
+            stream: nextStream,
             streamVersion: Date.now(),
           });
           ev.track.onunmute = () => {
+            const cur = remoteStreamsRef.current[peerSocketId];
+            const refreshed = new MediaStream(cur ? cur.getTracks() : [ev.track]);
+            remoteStreamsRef.current[peerSocketId] = refreshed;
             upsertPeer(peerSocketId, {
-              stream: ms,
+              stream: refreshed,
               streamVersion: Date.now(),
             });
           };
@@ -708,10 +752,25 @@ export default function LiveClassRoom() {
           if (ev.candidate) socket.emit("class:ice", { to: peerSocketId, candidate: ev.candidate });
         };
         pc.oniceconnectionstatechange = () => {
+          upsertPeer(peerSocketId, { iceState: pc.iceConnectionState });
           if (pc.iceConnectionState === "failed") {
             void (async () => {
               try {
+                if (pc.signalingState !== "stable") return;
                 const offer = await pc.createOffer({ iceRestart: true });
+                await pc.setLocalDescription(offer);
+                socket.emit("class:offer", { to: peerSocketId, sdp: offer, classId });
+              } catch { /* ignore */ }
+            })();
+          }
+        };
+        pc.onsignalingstatechange = () => {
+          if (pc.signalingState === "stable" && renegotiatePendingRef.current[peerSocketId]) {
+            renegotiatePendingRef.current[peerSocketId] = false;
+            void (async () => {
+              try {
+                await bindLocalTracks(pc);
+                const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
                 socket.emit("class:offer", { to: peerSocketId, sdp: offer, classId });
               } catch { /* ignore */ }
@@ -738,8 +797,9 @@ export default function LiveClassRoom() {
           for (const p of (res.peers ?? []) as any[]) {
             if (me?._id && String(p.userId) === String(me._id)) continue;
             upsertPeer(p.socketId, { userId: p.userId, name: p.name, role: p.role, mic: p.mic ?? true, cam: p.cam ?? true, sharing: !!p.sharing, hand: !!p.hand });
-            const pc = ensurePc(p.socketId, p);
+            const pc = createPc(p.socketId, p);
             if (!pc) continue;
+            await bindLocalTracks(pc);
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             socket.emit("class:offer", { to: p.socketId, sdp: offer, classId });
@@ -754,12 +814,13 @@ export default function LiveClassRoom() {
 
       socket.on("class:offer", async (msg: any) => {
         try {
-          const pc = ensurePc(msg.from, msg);
+          const pc = createPc(msg.from, msg);
           if (!pc) return;
           if (pc.signalingState === "have-local-offer") {
             await pc.setLocalDescription({ type: "rollback" });
           }
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          await bindLocalTracks(pc);
           await flushIce(msg.from, pc);
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
@@ -808,6 +869,7 @@ export default function LiveClassRoom() {
         delete pcsRef.current[socketId];
         delete remoteStreamsRef.current[socketId];
         delete iceQueueRef.current[socketId];
+        delete renegotiatePendingRef.current[socketId];
         setPeers(prev => {
           const next = { ...prev };
           delete next[socketId];
@@ -866,9 +928,10 @@ export default function LiveClassRoom() {
       try { (newTrack as any).contentHint = "detail"; } catch { /* ignore */ }
     }
     for (const [peerSid, pc] of Object.entries(pcsRef.current)) {
-      const videoTransceiver = pc.getTransceivers().find(
-        t => t.sender.track?.kind === "video" || t.receiver.track?.kind === "video"
+      const videoTransceivers = pc.getTransceivers().filter(
+        t => t.receiver.track?.kind === "video" || t.sender.track?.kind === "video"
       );
+      const videoTransceiver = videoTransceivers.find(t => t.mid !== null) ?? videoTransceivers[0];
       const sender = videoTransceiver?.sender ?? pc.getSenders().find(s => s.track?.kind === "video");
       if (sender) {
         if (videoTransceiver && newTrack && videoTransceiver.direction !== "sendrecv") {
@@ -879,11 +942,17 @@ export default function LiveClassRoom() {
         pc.addTrack(newTrack, ownerStream);
       }
       if (renegotiate) {
-        try {
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          socketRef.current?.emit("class:offer", { to: peerSid, sdp: offer, classId });
-        } catch { /* ignore */ }
+        if (pc.signalingState === "stable") {
+          try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            socketRef.current?.emit("class:offer", { to: peerSid, sdp: offer, classId });
+          } catch {
+            renegotiatePendingRef.current[peerSid] = true;
+          }
+        } else {
+          renegotiatePendingRef.current[peerSid] = true;
+        }
       }
     }
   };
@@ -1151,10 +1220,24 @@ export default function LiveClassRoom() {
                 <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4 w-full items-center">
-                <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
-                {peerList.map(p => <PeerVideo key={p.socketId} tile={p} className="aspect-video w-full" />)}
-              </div>
+              (() => {
+                const presenter = peerList.find(p => p.sharing);
+                const others = presenter ? peerList.filter(p => p.socketId !== presenter.socketId) : peerList;
+                return presenter ? (
+                  <div className="flex flex-col gap-3 w-full">
+                    <PeerVideo key={presenter.socketId} tile={presenter} className="aspect-video w-full max-h-[56vh] mx-auto" />
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3 w-full items-center">
+                      <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
+                      {others.map(p => <PeerVideo key={p.socketId} tile={p} className="aspect-video w-full" />)}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4 w-full items-center">
+                    <SelfVideo stream={localStreamRef.current} camOn={camOn} micOn={micOn} handRaised={handRaised} name={me?.name || "Me"} isHost={staff} isPip={false} />
+                    {peerList.map(p => <PeerVideo key={p.socketId} tile={p} className="aspect-video w-full" />)}
+                  </div>
+                );
+              })()
             )}
           </div>
 

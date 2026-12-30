@@ -5,11 +5,26 @@ import { Calendar, ChevronLeft, ChevronRight, Clock, X } from "lucide-react";
 type PickerKind = "date" | "time" | "datetime-local";
 
 const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
+const HOURS_12 = ["12", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11"];
 const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
 
 function pad2(n: number) {
   return String(n).padStart(2, "0");
+}
+
+function to12h(hh24: string): { hh12: string; period: "AM" | "PM" } {
+  const n = Number(hh24);
+  if (Number.isNaN(n)) return { hh12: "09", period: "AM" };
+  const period: "AM" | "PM" = n >= 12 ? "PM" : "AM";
+  const h12 = n % 12 === 0 ? 12 : n % 12;
+  return { hh12: pad2(h12), period };
+}
+
+function to24h(hh12: string, period: "AM" | "PM"): string {
+  const n = Number(hh12);
+  if (Number.isNaN(n)) return "09";
+  if (period === "AM") return pad2(n === 12 ? 0 : n);
+  return pad2(n === 12 ? 12 : n + 12);
 }
 
 function todayIsoDate() {
@@ -43,13 +58,18 @@ function parseValue(kind: PickerKind, raw: string) {
 function formatDisplay(kind: PickerKind, raw: string): string {
   const p = parseValue(kind, raw);
   if (kind === "time") {
-    return p.hour && p.minute ? `${p.hour}:${p.minute}` : "";
+    if (!(p.hour && p.minute)) return "";
+    const { hh12, period } = to12h(p.hour);
+    return `${hh12}:${p.minute} ${period}`;
   }
   if (!p.date) return "";
   const [y, m, d] = p.date.split("-");
   const dmy = `${d}-${m}-${y}`;
   if (kind === "date") return dmy;
-  return `${dmy} ${p.hour || "09"}:${p.minute || "00"}`;
+  const h24 = p.hour || "09";
+  const mm = p.minute || "00";
+  const { hh12, period } = to12h(h24);
+  return `${dmy} ${hh12}:${mm} ${period}`;
 }
 
 function buildCalendarCells(viewYear: number, viewMonth: number) {
@@ -92,22 +112,26 @@ export const SmartPickerInput = forwardRef<
 
   const [calYear, setCalYear] = useState(initialCalDate.year);
   const [calMonth, setCalMonth] = useState(initialCalDate.month);
+  const [period, setPeriod] = useState<"AM" | "PM">(() =>
+    parsed.hour ? to12h(parsed.hour).period : (new Date().getHours() >= 12 ? "PM" : "AM")
+  );
 
   useEffect(() => {
     if (open) {
       setCalYear(initialCalDate.year);
       setCalMonth(initialCalDate.month);
+      setPeriod(parsed.hour ? to12h(parsed.hour).period : (new Date().getHours() >= 12 ? "PM" : "AM"));
       pickedRef.current = { date: false, hour: false, minute: false };
       openedWithRef.current = { date: !!parsed.date, hour: !!parsed.hour, minute: !!parsed.minute };
     }
-  }, [open, initialCalDate.year, initialCalDate.month]);
+  }, [open, initialCalDate.year, initialCalDate.month, parsed.hour, parsed.date, parsed.minute]);
 
   const updatePosition = () => {
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const popW = type === "datetime-local" ? 416 : type === "date" ? 280 : 176;
-    const popH = type === "time" ? 268 : 340;
+    const popW = type === "datetime-local" ? 416 : type === "date" ? 280 : 188;
+    const popH = type === "time" ? 310 : 372;
     const spaceBelow = window.innerHeight - rect.bottom;
     const placeAbove = spaceBelow < popH + 12 && rect.top > popH + 12;
     const top = placeAbove ? Math.max(8, rect.top - popH - 6) : Math.min(window.innerHeight - popH - 8, rect.bottom + 6);
@@ -144,8 +168,9 @@ export const SmartPickerInput = forwardRef<
       const btn = box.querySelector<HTMLElement>(`[data-val="${activeVal}"]`);
       if (btn) btn.scrollIntoView({ block: "center" });
     };
+    const fallback12 = to12h(parsed.hour || nowTimeStr().slice(0, 2)).hh12;
     const t = setTimeout(() => {
-      scrollToActive(hourListRef.current, parsed.hour || "09");
+      scrollToActive(hourListRef.current, fallback12);
       scrollToActive(minListRef.current, parsed.minute || "00");
     }, 20);
     return () => clearTimeout(t);
@@ -156,7 +181,9 @@ export const SmartPickerInput = forwardRef<
   };
 
   const curDate = parsed.date || todayIsoDate();
-  const curHour = parsed.hour || "09";
+  const fallbackNow = nowTimeStr();
+  const curHour = parsed.hour || to24h(to12h(fallbackNow.slice(0, 2)).hh12, period);
+  const curHour12 = parsed.hour ? to12h(parsed.hour).hh12 : to12h(curHour).hh12;
   const curMin = parsed.minute || "00";
 
   const pickDate = (iso: string) => {
@@ -172,14 +199,27 @@ export const SmartPickerInput = forwardRef<
     }
   };
 
-  const pickHour = (hh: string) => {
+  const pickHour12 = (hh12: string) => {
+    const hh24 = to24h(hh12, period);
     pickedRef.current.hour = true;
     if (type === "time") {
-      emit(`${hh}:${curMin}`);
+      emit(`${hh24}:${curMin}`);
       if (pickedRef.current.minute) setOpen(false);
       return;
     }
-    emit(`${curDate}T${hh}:${curMin}`);
+    emit(`${curDate}T${hh24}:${curMin}`);
+  };
+
+  const togglePeriod = (nextPeriod: "AM" | "PM") => {
+    setPeriod(nextPeriod);
+    if (parsed.hour || pickedRef.current.hour || pickedRef.current.minute) {
+      const hh24 = to24h(curHour12, nextPeriod);
+      if (type === "time") {
+        emit(`${hh24}:${curMin}`);
+      } else {
+        emit(`${curDate}T${hh24}:${curMin}`);
+      }
+    }
   };
 
   const pickMinute = (mm: string) => {
@@ -320,20 +360,36 @@ export const SmartPickerInput = forwardRef<
             {/* Hour & Minute Columns (time & datetime-local) */}
             {type !== "date" && (
               <div className={`flex flex-col ${type === "datetime-local" ? "border-l border-zinc-200/80 pl-3 dark:border-zinc-800" : ""}`}>
+                <div className="mb-2 grid grid-cols-2 rounded-lg bg-zinc-100 p-0.5 text-[11px] font-semibold dark:bg-zinc-800/80">
+                  {(["AM", "PM"] as const).map(p => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => togglePeriod(p)}
+                      className={`rounded-md py-1 transition ${
+                        period === p
+                          ? "bg-indigo-600 text-white shadow-xs"
+                          : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"
+                      }`}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
                 <div className="mb-1.5 grid grid-cols-2 gap-2 text-center text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                   <span>Hr</span>
                   <span>Min</span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   <div ref={hourListRef} className="h-52 w-14 space-y-0.5 overflow-y-auto pr-0.5">
-                    {HOURS.map(hh => {
-                      const active = curHour === hh && (!!parsed.hour || pickedRef.current.hour);
+                    {HOURS_12.map(hh => {
+                      const active = curHour12 === hh && (!!parsed.hour || pickedRef.current.hour);
                       return (
                         <button
                           key={hh}
                           data-val={hh}
                           type="button"
-                          onClick={() => pickHour(hh)}
+                          onClick={() => pickHour12(hh)}
                           className={`w-full rounded-md py-1.5 text-center text-xs font-medium tabular-nums transition ${
                             active
                               ? "bg-indigo-600 text-white"

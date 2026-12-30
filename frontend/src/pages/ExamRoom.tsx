@@ -25,6 +25,7 @@ export default function ExamRoom() {
   const [saveState, setSaveState] = useState<"saved" | "saving" | "pending">("saved");
   const [warning, setWarning] = useState("");
   const [done, setDone] = useState<string>("");
+  const [doneResult, setDoneResult] = useState<any>(null);
   const [termReason, setTermReason] = useState<string>("");
   const [mobileAlertOnce, setMobileAlertOnce] = useState(false);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
@@ -61,6 +62,7 @@ export default function ExamRoom() {
       const s = await get(`/examinations/attempts/${attemptId}`);
       if (s.status !== "in_progress") {
         setTermReason(s.terminationReason || (s.mobileDetected ? "Terminated – Mobile Phone Detected" : ""));
+        if (s.result) setDoneResult(s.result);
         setDone(s.status);
         return;
       }
@@ -93,6 +95,7 @@ export default function ExamRoom() {
         stopMedia();
         setConfirmSubmit(false);
         if (d?.terminationReason) setTermReason(d.terminationReason);
+        if (d?.result) setDoneResult(d.result);
         setDone(d?.status || "auto_submitted");
       }
     });
@@ -114,6 +117,7 @@ export default function ExamRoom() {
       const r = await send(`/examinations/attempts/${attemptId}/submit`);
       stopMedia();
       setConfirmSubmit(false);
+      if (r.result) setDoneResult(r.result);
       setDone(r.status || (fromTimeout ? "auto_submitted" : "submitted"));
     } catch (e: any) {
       if (e.status === 409 || fromTimeout) {
@@ -399,8 +403,36 @@ export default function ExamRoom() {
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {isTerminated
               ? "Your examination has been permanently terminated due to a violation of examination guidelines. Re-entering this session is blocked."
-              : "Your answers have been saved securely. Results will appear once published by your institution."}
+              : doneResult?.published
+                ? "Your examination is complete and your result is ready below."
+                : "Your answers have been saved securely. Results will appear once published by your Admin or Super Admin."}
           </p>
+          {!isTerminated && doneResult?.published && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-left space-y-2 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Your Result</span>
+                <StatusBadge label={doneResult.passed ? "Pass" : "Fail"} tone={doneResult.passed ? "success" : "danger"} />
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                <div className="rounded-lg bg-white/80 p-2 dark:bg-slate-900/60">
+                  <div className="text-[11px] text-slate-500">Score</div>
+                  <div className="text-base font-bold tabular-nums">{doneResult.score}/{doneResult.maxScore}</div>
+                </div>
+                <div className="rounded-lg bg-white/80 p-2 dark:bg-slate-900/60">
+                  <div className="text-[11px] text-slate-500">Percentage</div>
+                  <div className="text-base font-bold tabular-nums">{doneResult.percent}%</div>
+                </div>
+                <div className="rounded-lg bg-white/80 p-2 dark:bg-slate-900/60">
+                  <div className="text-[11px] text-slate-500">Grade</div>
+                  <div className="text-base font-bold">{doneResult.grade}</div>
+                </div>
+              </div>
+              <div className="flex gap-2 pt-1">
+                <button type="button" className="btn flex-1 text-xs" onClick={() => nav("/results")}>View Results</button>
+                <a className="btn-ghost flex-1 text-center text-xs" href={`/api/results/${doneResult._id}/report.pdf`}>Download PDF</a>
+              </div>
+            </div>
+          )}
           <button className="btn w-full" onClick={() => nav("/")}>Return to Dashboard</button>
         </div>
       </div>

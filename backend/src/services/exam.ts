@@ -74,6 +74,7 @@ export async function finalizeAttempt(
   const percent = max ? Math.round((score / max) * 10000) / 100 : 0;
   const collegeId = claimed.collegeId ?? exam?.collegeId ?? student?.collegeId;
   const departmentId = claimed.departmentId ?? exam?.departmentId ?? student?.departmentId;
+  const autoPub = !!(exam as any)?.autoPublishResult;
 
   await withTx(async (session) => {
     const opt = session ? { session } : undefined;
@@ -94,7 +95,8 @@ export async function finalizeAttempt(
         grade: gradeOf(percent),
         passed: score >= (exam?.passMarks ?? 0),
         pendingReview: pending,
-        published: false,
+        published: autoPub,
+        ...(autoPub ? { publishedAt: new Date() } : {}),
       },
     }, { upsert: true, ...(opt ?? {}) });
     await ProctorSession.updateOne(
@@ -110,11 +112,19 @@ export async function finalizeAttempt(
     );
   });
 
+  const resultDoc = await Result.findOne({ attempt: claimed._id }).select("_id score maxScore percent grade passed published").lean();
   const tenant = { collegeId: collegeId ? String(collegeId) : undefined, departmentId: departmentId ? String(departmentId) : undefined };
   await audit(null, `attempt.${status}`, "Attempt", String(claimed._id), { score, max, terminationReason, mobileDetected: !!opts?.mobileDetected }, String(claimed.student), tenant);
-  emitUser(String(claimed.student), "attempt:final", { attemptId: String(claimed._id), status, terminationReason, mobileDetected: !!opts?.mobileDetected });
+  if (resultDoc?.published) emitUser(String(claimed.student), "result:published", { exam: String(claimed.exam) });
+  emitUser(String(claimed.student), "attempt:final", {
+    attemptId: String(claimed._id),
+    status,
+    terminationReason,
+    mobileDetected: !!opts?.mobileDetected,
+    ...(resultDoc?.published ? { result: resultDoc } : {}),
+  });
   emitMonitor("attempt:final", { attemptId: String(claimed._id), status, terminationReason, mobileDetected: !!opts?.mobileDetected }, tenant);
-  return { attempt: claimed, already: false };
+  return { attempt: claimed, already: false, result: resultDoc?.published ? resultDoc : null };
 }
 
 /** Safety net independent of Redis: finalize overdue attempts. */

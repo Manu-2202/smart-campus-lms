@@ -319,6 +319,7 @@ const qSchema = new Schema({
   testCases: [{ _id: false, input: String, expected: String, hidden: { type: Boolean, default: true }, weight: { type: Number, default: 1 } }],
   starterCode: { type: Schema.Types.Mixed, default: {} },
   published: { type: Boolean, default: false },
+  autoPublishResult: { type: Boolean, default: false },
   createdBy: ref("User"),
 }, T);
 qSchema.index({ collegeId: 1, departmentId: 1, type: 1 });
@@ -358,6 +359,7 @@ const exSchema = new Schema({
     requireSEB: { type: Boolean, default: false },
   },
   published: { type: Boolean, default: false },
+  autoPublishResult: { type: Boolean, default: false },
   createdBy: ref("User"),
   deletedAt: Date,
 }, T);

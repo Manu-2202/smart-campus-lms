@@ -123,7 +123,7 @@ function ExamWizardSection({
     title: "", description: "", startTime: "", endTime: "", durationMin: 60,
     totalMarks: 100, passMarks: 0, negativeMarking: 0, maxAttempts: 1, year: "",
     shuffleQuestions: false, questions: [] as string[], eligibleStudents: [] as string[],
-    policy: { requireCamera: true, requireMic: true, tabSwitchTerminateAt: 3 }, published: true,
+    policy: { requireCamera: true, requireMic: true, tabSwitchTerminateAt: 3 }, published: true, autoPublishResult: false,
   };
 
   const [view, setView] = useState<"wizard" | "list">(initialMode);
@@ -206,6 +206,7 @@ function ExamWizardSection({
       questions: ex.questions ?? [], eligibleStudents: (ex.eligibleStudents ?? []).map((u: any) => typeof u === "string" ? u : u._id),
       policy: { requireCamera: ex.policy?.requireCamera ?? true, requireMic: ex.policy?.requireMic ?? true, tabSwitchTerminateAt: ex.policy?.tabSwitchTerminateAt ?? 3 },
       published: !!ex.published,
+      autoPublishResult: !!ex.autoPublishResult,
     });
     setStep(1);
     setView("wizard");
@@ -359,6 +360,7 @@ function ExamWizardSection({
         eligibleStudents: f.eligibleStudents,
         policy: { ...f.policy, requireScreen: false },
         published: publishFlag ?? !!f.published,
+        autoPublishResult: !!f.autoPublishResult,
       };
       await (editId ? send(`/examinations/${editId}`, payload, "PUT") : send("/examinations", payload));
       toast.success(editId ? "Examination updated" : "Examination saved", `"${payload.title}" is ${(payload.published ? "published" : "saved as draft")}.`);
@@ -998,6 +1000,46 @@ function ExamWizardSection({
               </div>
             </div>
 
+            <div className="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/50 p-3.5 dark:border-slate-800 dark:bg-slate-900/50">
+              <div className="text-sm font-medium text-slate-900 dark:text-white">Result Visibility After Exam Completion</div>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <label className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                  f.autoPublishResult
+                    ? "border-indigo-500 bg-indigo-50/70 dark:border-indigo-500 dark:bg-indigo-950/40"
+                    : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
+                }`}>
+                  <input
+                    type="radio"
+                    name="resultVisibility"
+                    className="mt-0.5 accent-indigo-600"
+                    checked={!!f.autoPublishResult}
+                    onChange={() => setF((p: any) => ({ ...p, autoPublishResult: true }))}
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white">Show Result Immediately to User</div>
+                    <div className="mt-0.5 text-slate-500">Score, percentage, and pass/fail display directly once the exam is completed.</div>
+                  </div>
+                </label>
+                <label className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                  !f.autoPublishResult
+                    ? "border-indigo-500 bg-indigo-50/70 dark:border-indigo-500 dark:bg-indigo-950/40"
+                    : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"
+                }`}>
+                  <input
+                    type="radio"
+                    name="resultVisibility"
+                    className="mt-0.5 accent-indigo-600"
+                    checked={!f.autoPublishResult}
+                    onChange={() => setF((p: any) => ({ ...p, autoPublishResult: false }))}
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white">Admin / Super Admin Publishes Result</div>
+                    <div className="mt-0.5 text-slate-500">Results stay hidden until manually reviewed and published in Results.</div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex items-start gap-2.5 rounded-xl border border-red-200/80 bg-red-50/60 p-3 text-xs text-red-800 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
                 <ShieldCheck size={16} className="shrink-0 mt-0.5" />
@@ -1016,7 +1058,7 @@ function ExamWizardSection({
             <div className="grid gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/60 p-4 text-sm sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/40">
               <div><div className="text-xs text-slate-500">Title</div><div className="font-semibold">{f.title || "-"}</div></div>
               <div><div className="text-xs text-slate-500">Duration &amp; Marks</div><div className="font-semibold">{f.durationMin} min · {f.questions.length} Qs · {totalSelectedMarks} Marks</div></div>
-              <div><div className="text-xs text-slate-500">Security</div><div className="font-semibold">{f.policy?.requireCamera ? "Webcam + AI Phone Guard" : "Standard"} · Tab Limit {f.policy?.tabSwitchTerminateAt ?? 3}</div></div>
+              <div><div className="text-xs text-slate-500">Security &amp; Result</div><div className="font-semibold">{f.policy?.requireCamera ? "Webcam Guard" : "Standard"} · {f.autoPublishResult ? "Direct Result" : "Admin Publish"}</div></div>
             </div>
 
             {sa && (colleges.data ?? []).length > 0 && (

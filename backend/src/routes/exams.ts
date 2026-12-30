@@ -5,7 +5,7 @@ import { ApiError, ah, audit, authenticate, ok, paging, staff, validate } from "
 import {
   requirePermission, requireRole, resolveCollegeScope, resolveDepartmentScope, tenantQuery, verifyResourceOwnership,
 } from "../lib/authz.js";
-import { Answer, Appeal, Attempt, Exam, Notification, ProctorSession, Question, QTypes, User, mongoose, oid } from "../models.js";
+import { Answer, Appeal, Attempt, Exam, Notification, ProctorSession, Question, QTypes, Result, User, mongoose, oid } from "../models.js";
 import { finalizeAttempt, sanitizeQuestion, shuffle } from "../services/exam.js";
 import { scheduleAutoSubmit } from "../lib/queue.js";
 import { emitMonitor } from "../lib/sockets.js";
@@ -216,6 +216,7 @@ const eSchema = z.object({
     requireSEB: z.boolean().default(false),
   }).default({}),
   published: z.boolean().default(false),
+  autoPublishResult: z.boolean().default(false),
 }).refine(e => e.endTime > e.startTime, { message: "endTime must be after startTime" });
 
 async function validateStudents(ids: string[], collegeId: string, departmentId?: string, allowCrossCollege = false) {
@@ -528,7 +529,17 @@ r.get("/attempts/:attemptId", requirePermission("exam:take"), ah(async (req, res
     a = (await Attempt.findById(a._id))!;
   }
   const exam = examMeta;
-  if (a.status !== "in_progress") return ok(res, { status: a.status, submittedAt: a.submittedAt, terminationReason: a.terminationReason, mobileDetected: a.mobileDetected, serverNow: Date.now() });
+  if (a.status !== "in_progress") {
+    const pubRes = await Result.findOne({ attempt: a._id, published: true }).select("_id score maxScore percent grade passed published").lean();
+    return ok(res, {
+      status: a.status,
+      submittedAt: a.submittedAt,
+      terminationReason: a.terminationReason,
+      mobileDetected: a.mobileDetected,
+      serverNow: Date.now(),
+      ...(pubRes ? { result: pubRes } : {}),
+    });
+  }
   const qs = await Question.find({ _id: { $in: a.questionOrder }, collegeId: a.collegeId });
   const qm = new Map(qs.map(q => [String(q._id), q]));
   const questions = await Promise.all(a.questionOrder.map(async id => {
@@ -562,8 +573,9 @@ r.put("/attempts/:attemptId/answers/:questionId", requirePermission("exam:take")
 
 r.post("/attempts/:attemptId/submit", requirePermission("exam:take"), ah(async (req, res) => {
   const a = await ownAttempt(req);
-  const { attempt, already } = await finalizeAttempt(String(a._id), "submitted");
-  ok(res, { status: attempt?.status, already });
+  const { attempt, already, result } = await finalizeAttempt(String(a._id), "submitted");
+  const pubRes = result ?? await Result.findOne({ attempt: a._id, published: true }).select("_id score maxScore percent grade passed published").lean();
+  ok(res, { status: attempt?.status, already, ...(pubRes ? { result: pubRes } : {}) });
 }));
 
 r.post("/attempts/:attemptId/appeal", requirePermission("exam:take"), validate(z.object({ reason: z.string().min(10) })), ah(async (req, res) => {

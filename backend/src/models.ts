@@ -61,6 +61,7 @@ const userSchema = new Schema({
   permissions: [String], // optional per-user overrides
   active: { type: Boolean, default: true },
   deletedAt: Date,
+  activeSessionId: String,
   failedLogins: { type: Number, default: 0 },
   lockUntil: Date,
   rollNo: { type: String, trim: true },

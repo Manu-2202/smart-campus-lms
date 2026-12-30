@@ -6,6 +6,7 @@ import rateLimit from "express-rate-limit";
 import { ApiError, ah, audit, authenticate, cookieOpts, normalizeRole, ok, parseDevice, signSession, validate } from "../lib/http.js";
 import { ROLE_PERMISSIONS } from "../lib/authz.js";
 import { College, RoleDef, StudentProfile, User, WorkerSession } from "../models.js";
+import { kickReplacedSessions } from "../lib/sockets.js";
 import { isProd } from "../env.js";
 
 const r = Router();
@@ -36,7 +37,16 @@ r.post("/login", authLimiter, validate(z.object({ email: z.string().email(), pas
     const col = await College.findOne({ _id: u.collegeId, active: true, deletedAt: { $exists: false } }).select("_id");
     if (!col) throw new ApiError(403, "COLLEGE_INACTIVE", "Your college is currently inactive");
   }
-  u.failedLogins = 0; u.lockUntil = undefined; await u.save();
+  const now = new Date();
+  const prevSessions = await WorkerSession.find({ user: u._id, status: "active" });
+  for (const prev of prevSessions) {
+    const dur = Math.max(prev.durationSec ?? 0, Math.round((now.getTime() - new Date(prev.loginAt).getTime()) / 1000));
+    prev.status = "ended";
+    prev.logoutAt = now;
+    prev.lastActiveAt = now;
+    prev.durationSec = dur;
+    await prev.save().catch(() => {});
+  }
   const dev = parseDevice(req.get("user-agent"));
   const ws = await WorkerSession.create({
     collegeId: u.collegeId,
@@ -44,8 +54,8 @@ r.post("/login", authLimiter, validate(z.object({ email: z.string().email(), pas
     user: u._id,
     email: u.email,
     role,
-    loginAt: new Date(),
-    lastActiveAt: new Date(),
+    loginAt: now,
+    lastActiveAt: now,
     durationSec: 0,
     ip: req.ip,
     userAgent: dev.userAgent,
@@ -54,7 +64,13 @@ r.post("/login", authLimiter, validate(z.object({ email: z.string().email(), pas
     os: dev.os,
     status: "active",
   }).catch(() => null);
-  res.cookie("sid", signSession(String(u._id), role, ws ? String(ws._id) : undefined), cookieOpts);
+  const sessionId = ws ? String(ws._id) : crypto.randomUUID();
+  u.failedLogins = 0; u.lockUntil = undefined; (u as any).activeSessionId = sessionId; await u.save();
+  res.cookie("sid", signSession(String(u._id), role, sessionId), cookieOpts);
+  kickReplacedSessions(String(u._id), sessionId, {
+    device: dev.device,
+    message: "You were signed out because this account logged in on another device.",
+  });
   await audit(req, "auth.login", "User", String(u._id), { role, email: u.email, device: dev.device, browser: dev.browser, os: dev.os }, String(u._id), {
     collegeId: u.collegeId ? String(u.collegeId) : undefined,
     departmentId: u.departmentId ? String(u.departmentId) : undefined,
@@ -91,6 +107,10 @@ r.post("/logout", authenticate, ah(async (req, res) => {
     ws.durationSec = durationSec;
     await ws.save().catch(() => {});
   }
+  await User.updateOne(
+    { _id: req.user!.id, ...(req.user!.sessionId ? { activeSessionId: req.user!.sessionId } : {}) },
+    { $unset: { activeSessionId: 1 } }
+  ).catch(() => {});
   res.clearCookie("sid");
   await audit(req, "auth.logout", "User", req.user!.id, { durationSec, device: ws?.device });
   ok(res, { ok: true });

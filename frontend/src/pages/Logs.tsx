@@ -84,7 +84,7 @@ export default function Logs() {
   const [empModalView, setEmpModalView] = useState<"days" | "sessions">("days");
 
   const [collegeId, setCollegeId] = useState("");
-  const [role, setRole] = useState("workers");
+  const [role, setRole] = useState("all");
   const [email, setEmail] = useState("");
   const [device, setDevice] = useState("");
   const [status, setStatus] = useState("");
@@ -127,7 +127,7 @@ export default function Logs() {
 
   const resetFilters = () => {
     setCollegeId("");
-    setRole("workers");
+    setRole("all");
     setEmail("");
     setDevice("");
     setStatus("");
@@ -146,7 +146,7 @@ export default function Logs() {
 
   const avgSessionSec = m.totalLogins > 0 ? Math.round((m.totalDurationSec ?? 0) / m.totalLogins) : 0;
   const advCount = [device, status, action, preset === "custom" ? from || to : ""].filter(Boolean).length;
-  const hasFilters = !!(collegeId || role !== "workers" || email || device || status || action || from || to);
+  const hasFilters = !!(collegeId || role !== "all" || email || device || status || action || from || to);
 
   const chartData = useMemo(() => {
     return [...dailyReport]
@@ -235,8 +235,8 @@ export default function Logs() {
 
   return (
     <Page
-      title="Employee & Tutor Logs"
-      subtitle="Structured day-wise attendance, active duration, device telemetry, and audit trail"
+      title="Employee, Tutor & User Logs"
+      subtitle="Structured day-wise attendance, user logins, active duration, device telemetry, and audit trail"
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {hasFilters && (
@@ -266,7 +266,7 @@ export default function Logs() {
 
         <div className="p-4">
           <div className="flex items-center justify-between text-xs font-medium text-zinc-500">
-            <span>Employees &amp; Tutors</span>
+            <span>Employees, Tutors &amp; Users</span>
             <Activity size={14} className="text-emerald-500" />
           </div>
           <div className="mt-1.5 flex items-baseline gap-2.5">
@@ -317,14 +317,12 @@ export default function Logs() {
             </select>
           )}
 
-          <select className="input !w-48 !py-1.5 text-xs" value={role} onChange={e => setRole(e.target.value)}>
-            <option value="workers">Employees &amp; Tutors</option>
-            <option value="all">All Accounts (incl. Users)</option>
+          <select className="input !w-52 !py-1.5 text-xs" value={role} onChange={e => setRole(e.target.value)}>
+            <option value="all">All (Employees, Tutors &amp; Users)</option>
+            <option value="student">Users Only</option>
+            <option value="workers">Employees &amp; Tutors Only</option>
             <option value="college_admin">Tutor Admins Only</option>
-            <option value="hod">Dept Heads (HOD)</option>
-            <option value="faculty">Faculty / Instructors</option>
-            <option value="super_admin">Super Admins</option>
-            <option value="student">Users / Students Only</option>
+            <option value="super_admin">Super Admins Only</option>
           </select>
 
           <div className="flex rounded-lg border border-zinc-200 bg-zinc-50/70 p-0.5 dark:border-zinc-800 dark:bg-zinc-900">
@@ -415,7 +413,7 @@ export default function Logs() {
         <div className="flex flex-wrap gap-1.5">
           {([
             { id: "daily", label: "Day-Wise Report", count: dailyReport.length, icon: CalendarDays },
-            { id: "employees", label: "Employees & Tutors", count: summary.length, icon: Users },
+            { id: "employees", label: "Employees, Tutors & Users", count: summary.length, icon: Users },
             { id: "logs", label: "Sessions & Audit", count: logStream === "sessions" ? sessions.length : audits.length, icon: Laptop },
           ] as const).map(item => {
             const Icon = item.icon;
@@ -523,7 +521,7 @@ export default function Logs() {
               },
               {
                 key: "users",
-                label: "Staff / Tutors",
+                label: "Accounts / Users",
                 sortValue: (d: any) => d.uniqueUsers,
                 render: (d: any) => (
                   <div className="flex items-center gap-2 text-xs">
@@ -594,13 +592,13 @@ export default function Logs() {
           rows={summary}
           rowKey={(r: any) => r._id}
           loading={logs.isLoading}
-          searchPlaceholder="Search employee name, logged-in email, tutor, or device…"
+          searchPlaceholder="Search name, logged-in email, tutor, or device…"
           searchValue={(r: any) => `${r.name} ${r.email} ${r.collegeName} ${(r.devices ?? []).join(" ")}`}
-          emptyText="No employee or tutor logins recorded for these filters"
+          emptyText="No login records found for these filters"
           columns={[
             {
               key: "name",
-              label: "Employee / Tutor",
+              label: "Employee / Tutor / User",
               sortValue: (r: any) => r.name,
               render: (r: any) => (
                 <button

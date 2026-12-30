@@ -8,7 +8,12 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   if (method !== "GET") { headers["Content-Type"] = "application/json"; headers["x-csrf-token"] = await csrf(); }
   const r = await fetch(`/api${path}${qs}`, { method, headers, credentials: "include", signal: AbortSignal.timeout(30_000), body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiErr(r.status, j?.error?.code ?? "ERR", j?.error?.message ?? `Request failed (HTTP ${r.status})`, j?.error?.details);
+  if (!r.ok) {
+    if (r.status === 401 && j?.error?.code === "SESSION_REPLACED" && !path.startsWith("/auth/login")) {
+      window.dispatchEvent(new CustomEvent("sc-session-replaced", { detail: j?.error?.message }));
+    }
+    throw new ApiErr(r.status, j?.error?.code ?? "ERR", j?.error?.message ?? `Request failed (HTTP ${r.status})`, j?.error?.details);
+  }
   return j;
 }
 export const get = <T = any>(p: string, query?: Record<string, any>) => api<T>(p, { query }).then(r => r.data);

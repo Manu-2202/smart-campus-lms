@@ -612,3 +612,30 @@ test("Online Classes: Shared Google Meet guard, Student Enrollment, Edit/Cancel,
   assert.equal(cancelRes.status, 200);
   assert.equal(cancelRes.json.data.status, "cancelled");
 });
+
+test("Security & Logs: One device active per user session and user logins appear in worker-logs", async () => {
+  const dev1 = new Client();
+  await dev1.login("stuA1@lms.test", "TestPass1234!");
+  assert.equal((await dev1.req("GET", "/api/auth/me")).status, 200);
+
+  // Logging in on a second device immediately replaces device 1's active session
+  const dev2 = new Client();
+  await dev2.login("stuA1@lms.test", "TestPass1234!");
+  assert.equal((await dev2.req("GET", "/api/auth/me")).status, 200);
+
+  const kicked = await dev1.req("GET", "/api/auth/me");
+  assert.equal(kicked.status, 401);
+  assert.equal(kicked.json?.error?.code, "SESSION_REPLACED");
+
+  // Logout ends active session cleanly
+  assert.equal((await dev2.req("POST", "/api/auth/logout", {})).status, 200);
+  assert.equal((await dev2.req("GET", "/api/auth/me")).status, 401);
+
+  // Admin logs tab includes User/Student logins when role=all
+  const sa = new Client();
+  await sa.login("super@lms.test", "TestPass1234!");
+  const logsRes = await sa.req("GET", "/api/admin/worker-logs?role=all");
+  assert.equal(logsRes.status, 200);
+  const sessions = logsRes.json.data.sessions ?? [];
+  assert.ok(sessions.some((s: any) => s.email === "stua1@lms.test" && s.role === "student"));
+});

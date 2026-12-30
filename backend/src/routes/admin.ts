@@ -2,7 +2,7 @@ import { Router } from "express";
 import argon2 from "argon2";
 import { z } from "zod";
 import mongoose from "mongoose";
-import { ApiError, ah, audit, authenticate, deptLeaders, ok, paging, staff, validate } from "../lib/http.js";
+import { ApiError, ah, audit, authenticate, deptLeaders, normalizeRole, ok, paging, staff, validate } from "../lib/http.js";
 import {
   PERMISSIONS, ROLE_PERMISSIONS, facultyAssignedSubjectIds, requireRole,
   resolveCollegeScope, resolveDepartmentScope, tenantQuery, verifyResourceOwnership,
@@ -523,13 +523,20 @@ r.get("/worker-logs", requireRole(...deptLeaders), ah(async (req, res) => {
   const roleFilter = req.query.role ? String(req.query.role) : "";
   if (roleFilter === "workers") sq.role = { $ne: "student" };
   else if (roleFilter && roleFilter !== "all") sq.role = roleFilter;
+  let emailFilterRx: RegExp | null = null;
   if (req.query.email) {
     const rx = new RegExp(String(req.query.email).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    sq.email = rx;
+    emailFilterRx = rx;
+    const matchedUsers = await User.find({ $or: [{ name: rx }, { email: rx }, { rollNo: rx }], deletedAt: { $exists: false } }).select("_id").limit(200);
+    if (matchedUsers.length) {
+      sq.$and = [...(sq.$and ?? []), { $or: [{ email: rx }, { user: { $in: matchedUsers.map(u => u._id) } }] }];
+    } else {
+      sq.email = rx;
+    }
   }
   if (req.query.device) {
     const drx = new RegExp(String(req.query.device).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    sq.$or = [{ device: drx }, { browser: drx }, { os: drx }, { userAgent: drx }, { ip: drx }];
+    sq.$and = [...(sq.$and ?? []), { $or: [{ device: drx }, { browser: drx }, { os: drx }, { userAgent: drx }, { ip: drx }] }];
   }
   if (req.query.status && ["active", "ended"].includes(String(req.query.status))) {
     sq.status = String(req.query.status);
@@ -590,8 +597,12 @@ r.get("/worker-logs", requireRole(...deptLeaders), ah(async (req, res) => {
     };
   });
 
-  const emailFilterRx = req.query.email ? new RegExp(String(req.query.email).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
-  const audits = rawAudits.filter((a: any) => !emailFilterRx || emailFilterRx.test(a.actor?.email || "") || emailFilterRx.test(a.actor?.name || ""));
+  const audits = rawAudits.filter((a: any) => {
+    const actorRole = a.actor?.role ? normalizeRole(a.actor.role) : "";
+    if (roleFilter === "workers" && actorRole === "student") return false;
+    if (roleFilter && roleFilter !== "all" && roleFilter !== "workers" && actorRole !== roleFilter) return false;
+    return !emailFilterRx || emailFilterRx.test(a.actor?.email || "") || emailFilterRx.test(a.actor?.name || "");
+  });
 
   const byUser = new Map<string, any>();
   const byDay = new Map<string, {

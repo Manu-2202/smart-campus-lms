@@ -88,8 +88,11 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     const tok = req.cookies?.sid;
     if (!tok) throw new ApiError(401, "UNAUTHENTICATED", "Login required");
     const p = jwt.verify(tok, env.JWT_SECRET) as { sub: string; sid?: string };
-    const u = await User.findById(p.sub).select("active role deletedAt collegeId departmentId permissions");
+    const u = await User.findById(p.sub).select("active role deletedAt collegeId departmentId permissions activeSessionId");
     if (!u || !u.active || u.deletedAt) throw new ApiError(401, "UNAUTHENTICATED", "Session invalid");
+    if (!u.activeSessionId || !p.sid || String(p.sid) !== String(u.activeSessionId)) {
+      throw new ApiError(401, "SESSION_REPLACED", "Logged in from another device. Please sign in again.");
+    }
     const role = normalizeRole(u.role);
     if (role !== "super_admin") {
       if (!u.collegeId) throw new ApiError(403, "NO_TENANT", "User is not assigned to a college");

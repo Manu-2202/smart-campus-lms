@@ -42,10 +42,14 @@ export function initSockets(server: http.Server) {
     try {
       const raw = socket.handshake.headers.cookie ?? "";
       const sid = raw.split(";").map(s => s.trim()).find(s => s.startsWith("sid="))?.slice(4);
-      const p = jwt.verify(decodeURIComponent(sid ?? ""), env.JWT_SECRET) as { sub: string };
-      const u = await User.findById(p.sub).select("name rollNo active role deletedAt collegeId departmentId");
+      const p = jwt.verify(decodeURIComponent(sid ?? ""), env.JWT_SECRET) as { sub: string; sid?: string };
+      const u = await User.findById(p.sub).select("name rollNo active role deletedAt collegeId departmentId activeSessionId");
       if (!u || !u.active || u.deletedAt) return next(new Error("unauthorized"));
+      if (!u.activeSessionId || !p.sid || String(p.sid) !== String(u.activeSessionId)) {
+        return next(new Error("session_replaced"));
+      }
       const role = normalizeRole(u.role);
+      (socket.data as any).sessionId = p.sid;
       (socket.data as any).user = {
         id: String(u._id),
         name: u.name,
@@ -352,5 +356,16 @@ export const emitMonitor = (ev: string, payload: unknown, tenant?: { collegeId?:
 };
 
 export const emitUser = (userId: string, ev: string, payload: unknown) => io?.to(`user:${userId}`).emit(ev, payload);
+export const kickReplacedSessions = (userId: string, activeSessionId: string, payload: { device?: string; message: string }) => {
+  if (!io) return;
+  for (const sid of [...(io.sockets.adapter.rooms.get(`user:${userId}`) ?? [])]) {
+    const sock = io.sockets.sockets.get(sid);
+    if (!sock) continue;
+    if (String((sock.data as any).sessionId ?? "") !== String(activeSessionId)) {
+      sock.emit("session:replaced", payload);
+      setTimeout(() => { try { sock.disconnect(true); } catch { /* ignore */ } }, 250);
+    }
+  }
+};
 export const emitCollege = (collegeId: string, ev: string, payload: unknown) => io?.to(`college:${collegeId}`).emit(ev, payload);
 export const emitInterview = (interviewId: string, ev: string, payload: unknown) => io?.to(`interview:${interviewId}`).emit(ev, payload);

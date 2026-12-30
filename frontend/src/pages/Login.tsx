@@ -18,6 +18,7 @@ export default function Login() {
   const [sp] = useSearchParams();
   const qc = useQueryClient();
   const [err, setErr] = useState("");
+  const replacedReason = sp.get("reason") === "replaced";
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
   });
@@ -32,6 +33,12 @@ export default function Login() {
           <h1 className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-white">Sign in to Smart Campus</h1>
           <p className="mt-1 text-xs text-zinc-500">Enterprise Online Examinations &amp; Virtual Interviews</p>
         </div>
+
+        {replacedReason && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/60 dark:text-amber-200">
+            You were signed out because this account logged in from another device. Each user can stay signed in on one device at a time.
+          </div>
+        )}
 
         <form
           className="card space-y-4 p-6"

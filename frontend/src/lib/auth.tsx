@@ -1,5 +1,6 @@
-import { createContext, useContext, ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { io } from "socket.io-client";
 import { get, send } from "./api";
 
 export type Role = "super_admin" | "college_admin" | "hod" | "faculty" | "student";
@@ -27,6 +28,33 @@ const Ctx = createContext<{ me: Me | null; loading: boolean; logout: () => Promi
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ["me"], queryFn: () => get<Me>("/auth/me").catch(() => null), retry: false });
+  const kickingRef = useRef(false);
+
+  useEffect(() => {
+    const kick = () => {
+      if (kickingRef.current) return;
+      kickingRef.current = true;
+      qc.clear();
+      if (!location.pathname.startsWith("/login")) {
+        location.href = "/login?reason=replaced";
+      }
+    };
+    window.addEventListener("sc-session-replaced", kick);
+    if (!data?._id) {
+      return () => { window.removeEventListener("sc-session-replaced", kick); };
+    }
+    kickingRef.current = false;
+    const sock = io({ withCredentials: true, transports: ["websocket", "polling"] });
+    sock.on("session:replaced", kick);
+    sock.on("connect_error", (err: any) => {
+      if (err?.message === "session_replaced") kick();
+    });
+    return () => {
+      window.removeEventListener("sc-session-replaced", kick);
+      sock.disconnect();
+    };
+  }, [data?._id, qc]);
+
   return <Ctx.Provider value={{ me: data ?? null, loading: isLoading, logout: async () => { await send("/auth/logout"); qc.clear(); location.href = "/login"; } }}>{children}</Ctx.Provider>;
 }
 

@@ -16,6 +16,16 @@ import {
   getGoogleMeetConfigStatus,
 } from "../services/googleMeet.js";
 
+function resolvePublicOrigin(req?: any) {
+  const hdrOrigin = typeof req?.headers?.origin === "string" ? req.headers.origin.trim().replace(/\/$/, "") : "";
+  if (hdrOrigin && /^https?:\/\//i.test(hdrOrigin)) return hdrOrigin;
+  const refHdr = typeof req?.headers?.referer === "string" ? req.headers.referer.trim() : "";
+  if (refHdr) {
+    try { return new URL(refHdr).origin; } catch { /* ignore */ }
+  }
+  return clientBaseUrl();
+}
+
 const r = Router();
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 
@@ -229,13 +239,12 @@ r.post("/", requireRole(...staff), validate(createSchema), ah(async (req, res) =
   });
 
   if (cand?._id) {
+    const joinUrl = googleMeetUrl || `${resolvePublicOrigin(req)}/interview/${String(iv._id)}`;
     await Notification.create({
       collegeId,
       user: cand._id,
       title: "Interview Scheduled",
-      body: googleMeetUrl
-        ? `Your Google Meet interview "${iv.title}" is scheduled. Join link: ${googleMeetUrl}`
-        : `You are scheduled for "${iv.title}".`,
+      body: `Your LMS virtual interview "${iv.title}" is scheduled. Join link: ${joinUrl}`,
       type: "interview",
     }).catch(() => {});
   }
@@ -259,9 +268,7 @@ r.post("/:id/share-email", requireRole(...staff), ah(async (req, res) => {
     .populate("candidate", "name email rollNo")
     .populate("collegeId", "name code");
   canAccessInterview(req.user!, iv);
-  if (!iv!.googleMeetUrl) {
-    throw new ApiError(400, "NO_MEET_LINK", "This interview does not have a Google Meet link.");
-  }
+  const joinUrl = `${resolvePublicOrigin(req)}/interview/${String(iv!._id)}`;
   const to = (iv!.candidateEmail || (iv!.candidate as any)?.email || "").trim().toLowerCase();
   if (!to) throw new ApiError(400, "NO_CANDIDATE_EMAIL", "Candidate email address is missing.");
 
@@ -276,14 +283,14 @@ r.post("/:id/share-email", requireRole(...staff), ah(async (req, res) => {
     <div style="font-family:Inter,system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e4e4e7;border-radius:12px;color:#18181b">
       <div style="font-size:12px;font-weight:600;color:#4f46e5;text-transform:uppercase;letter-spacing:.05em">${esc(orgName)}</div>
       <h2 style="margin:8px 0 4px;font-size:20px">${esc(iv!.title)}</h2>
-      <p style="margin:0 0 16px;color:#52525b;font-size:14px">Hello ${esc(candidateName)}, you are invited to attend an online interview session.</p>
+      <p style="margin:0 0 16px;color:#52525b;font-size:14px">Hello ${esc(candidateName)}, you are invited to attend a live virtual interview inside Smart Campus LMS.</p>
       <div style="background:#f4f4f5;border-radius:10px;padding:14px;margin-bottom:18px;font-size:13px;line-height:1.6">
         <div><strong>Date:</strong> ${esc(dateStr)}</div>
         <div><strong>Time:</strong> ${esc(startStr)} – ${esc(endStr)}</div>
         ${iv!.description ? `<div><strong>Notes:</strong> ${esc(iv!.description)}</div>` : ""}
       </div>
-      <a href="${esc(iv!.googleMeetUrl)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:8px">Join Google Meet</a>
-      <p style="margin:14px 0 0;font-size:12px;color:#71717a;word-break:break-all">Joining link: <a href="${esc(iv!.googleMeetUrl)}" style="color:#4f46e5">${esc(iv!.googleMeetUrl)}</a></p>
+      <a href="${esc(joinUrl)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:8px">Join Virtual Interview in LMS</a>
+      <p style="margin:14px 0 0;font-size:12px;color:#71717a;word-break:break-all">Interview Room Link: <a href="${esc(joinUrl)}" style="color:#4f46e5">${esc(joinUrl)}</a></p>
     </div>
   `;
 
@@ -309,14 +316,14 @@ r.post("/:id/share-email", requireRole(...staff), ah(async (req, res) => {
       collegeId: iv!.collegeId?._id ?? iv!.collegeId,
       user: (iv!.candidate as any)._id ?? iv!.candidate,
       title: `Interview Invitation: ${iv!.title}`,
-      body: `Google Meet link (${dateStr}, ${startStr}): ${iv!.googleMeetUrl}`,
+      body: `Join Virtual Interview (${dateStr}, ${startStr}): ${joinUrl}`,
       type: "interview",
     }).catch(() => {});
   }
 
   if (status === "failed") throw new ApiError(502, "EMAIL_FAILED", errorMsg || "Failed to send email invitation");
   await audit(req, "interview.share_email", "Interview", String(iv!._id), { to, status });
-  ok(res, { status, recipient: to, googleMeetUrl: iv!.googleMeetUrl });
+  ok(res, { status, recipient: to, interviewUrl: joinUrl, googleMeetUrl: iv!.googleMeetUrl });
 }));
 
 r.patch("/:id/cancel", requireRole(...staff), ah(async (req, res) => {
@@ -479,10 +486,159 @@ r.post("/:id/events", validate(z.object({
     return ok(res, { action: "none" });
   }
 
-  // Interviews and classes have no mobile-phone or tab-switch restrictions; only Examinations enforce proctoring restrictions.
-  const { eventId, type } = req.body;
-  await audit(req, `interview.${type}`, "Interview", String(iv!._id), { eventId, ignoredRestriction: true });
-  ok(res, { action: "none", suspiciousCount: iv!.suspiciousCount ?? 0 });
+  const { eventId, type, description, meta } = req.body;
+  const studentId = iv!.candidate ?? req.user!.id;
+  let ev: any;
+  try {
+    ev = await ProctorEvent.create({
+      collegeId: iv!.collegeId,
+      departmentId: iv!.departmentId,
+      interview: iv!._id,
+      student: studentId,
+      mode: "interview",
+      eventId,
+      type,
+      description: description || EVENT_DESC[type] || type,
+      severity: EVENT_SEVERITY[type],
+      confidence: meta?.confidence,
+      meta,
+    });
+  } catch (e: any) {
+    if (e?.code === 11000) return ok(res, { duplicate: true, action: "none", tabSwitches: iv!.tabSwitches ?? 0 });
+    throw e;
+  }
+
+  const tenant = { collegeId: String(iv!.collegeId), departmentId: iv!.departmentId ? String(iv!.departmentId) : undefined };
+  emitMonitor("proctor:event", {
+    id: String(ev._id),
+    collegeId: tenant.collegeId,
+    interview: String(iv!._id),
+    student: String(studentId),
+    type,
+    severity: EVENT_SEVERITY[type],
+    at: ev.createdAt,
+  }, tenant);
+
+  if (EVENT_SEVERITY[type] === "high" || EVENT_SEVERITY[type] === "medium") {
+    await Interview.updateOne({ _id: iv!._id }, { $inc: { suspiciousCount: 1 } }).catch(() => {});
+  }
+  if (type === "camera_lost" || type === "camera_permission_revoked") {
+    await Interview.updateOne({ _id: iv!._id }, { cameraStatus: "disconnected" }).catch(() => {});
+  } else if (type === "camera_restored") {
+    await Interview.updateOne({ _id: iv!._id }, { cameraStatus: "active" }).catch(() => {});
+  } else if (type === "mic_revoked") {
+    await Interview.updateOne({ _id: iv!._id }, { micStatus: "revoked" }).catch(() => {});
+  } else if (type === "mic_muted") {
+    await Interview.updateOne({ _id: iv!._id }, { micStatus: "muted" }).catch(() => {});
+  } else if (type === "mic_noise_detected") {
+    await Interview.updateOne({ _id: iv!._id }, { micStatus: "noise_warning" }).catch(() => {});
+  } else if (type === "mic_restored") {
+    await Interview.updateOne({ _id: iv!._id }, { micStatus: "active" }).catch(() => {});
+  }
+
+  let action: "none" | "warning" | "final_warning" | "terminated" = "none";
+  let tabSwitches = iv!.tabSwitches ?? 0;
+  let terminationReason: string | undefined;
+
+  if (type === "tab_switch") {
+    const up = await Interview.findByIdAndUpdate(iv!._id, { $inc: { tabSwitches: 1 } }, { new: true });
+    tabSwitches = up!.tabSwitches ?? 1;
+    if (tabSwitches >= 3) {
+      terminationReason = "Terminated – Repeated Tab Switching";
+      await Interview.updateOne(
+        { _id: iv!._id },
+        { status: "terminated", terminationReason, endedAt: new Date(), cameraStatus: "ended", micStatus: "ended" }
+      );
+      action = "terminated";
+      emitInterview(String(iv!._id), "interview:updated", { status: "terminated", terminationReason });
+      emitInterview(String(iv!._id), "interview:completed", { status: "terminated", terminationReason });
+      emitMonitor("interview:updated", { interviewId: String(iv!._id), status: "terminated", terminationReason }, tenant);
+    } else {
+      action = tabSwitches >= 2 ? "final_warning" : "warning";
+    }
+    emitUser(String(studentId), "proctor:warning", { action, count: tabSwitches, terminationReason });
+  } else if (type === "possible_phone" || type === "phone_repeated") {
+    terminationReason = PHONE_TERMINATION_REASON;
+    await Interview.updateOne(
+      { _id: iv!._id },
+      { status: "terminated", mobileDetected: true, terminationReason, endedAt: new Date(), cameraStatus: "ended", micStatus: "ended" }
+    );
+    action = "terminated";
+    emitUser(String(studentId), "proctor:warning", { action, count: 1, type: "possible_phone", terminationReason });
+    emitInterview(String(iv!._id), "interview:updated", { status: "terminated", mobileDetected: true, terminationReason });
+    emitInterview(String(iv!._id), "interview:completed", { status: "terminated", terminationReason });
+    emitMonitor("interview:updated", { interviewId: String(iv!._id), status: "terminated", mobileDetected: true, terminationReason }, tenant);
+  }
+
+  await audit(req, `interview.${type}`, "Interview", String(iv!._id), { eventId, action, tabSwitches, terminationReason });
+  ok(res, { action, tabSwitches, terminationReason, suspiciousCount: (iv!.suspiciousCount ?? 0) + (EVENT_SEVERITY[type] === "high" || EVENT_SEVERITY[type] === "medium" ? 1 : 0) });
+}));
+
+r.post("/:id/frame", ah(async (req, res) => {
+  const iv = await Interview.findById(req.params.id);
+  canAccessInterview(req.user!, iv);
+  if (iv!.status !== "in_progress") return ok(res, { analyzed: false });
+  const image = String(req.body?.image || "");
+  if (image.length < 100) return ok(res, { analyzed: false });
+  let det: any;
+  try {
+    const rr = await fetch(`${env.AI_SERVICE_URL}/analyze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.AI_SERVICE_TOKEN}` },
+      body: JSON.stringify({ image }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!rr.ok) throw new Error(String(rr.status));
+    det = await rr.json();
+  } catch {
+    return ok(res, { analyzed: false });
+  }
+  const studentId = iv!.candidate ?? req.user!.id;
+  const tenant = { collegeId: String(iv!.collegeId), departmentId: iv!.departmentId ? String(iv!.departmentId) : undefined };
+  const raised: string[] = [];
+  const mk = async (type: string, confidence: number, meta: any) => {
+    const ev = await ProctorEvent.create({
+      collegeId: iv!.collegeId,
+      departmentId: iv!.departmentId,
+      interview: iv!._id,
+      student: studentId,
+      mode: "interview",
+      eventId: crypto.randomUUID(),
+      type,
+      description: EVENT_DESC[type] || type,
+      severity: EVENT_SEVERITY[type],
+      confidence,
+      meta,
+    });
+    emitMonitor("proctor:event", {
+      id: String(ev._id), collegeId: tenant.collegeId, interview: String(iv!._id),
+      student: String(studentId), type, severity: EVENT_SEVERITY[type], at: (ev as any).createdAt || new Date(),
+    }, tenant);
+    if (EVENT_SEVERITY[type] === "high" || EVENT_SEVERITY[type] === "medium") {
+      await Interview.updateOne({ _id: iv!._id }, { $inc: { suspiciousCount: 1 } }).catch(() => {});
+    }
+    raised.push(type);
+    return ev;
+  };
+  if (det.faces === 0) await mk("face_missing", 0.6, { faces: 0 });
+  if (det.faces > 1) await mk("multiple_faces", det.face_confidence ?? 0.7, { faces: det.faces });
+  if (det.faces === 1 && det.centered === false) await mk("looking_away", 0.65, { centered: false });
+  let action: "none" | "terminated" = "none";
+  let terminationReason: string | undefined;
+  if (det.phone?.detected) {
+    await mk("possible_phone", det.phone.confidence, {});
+    terminationReason = PHONE_TERMINATION_REASON;
+    await Interview.updateOne(
+      { _id: iv!._id },
+      { status: "terminated", mobileDetected: true, terminationReason, endedAt: new Date(), cameraStatus: "ended", micStatus: "ended" }
+    );
+    action = "terminated";
+    emitUser(String(studentId), "proctor:warning", { action, count: 1, type: "possible_phone", terminationReason });
+    emitInterview(String(iv!._id), "interview:updated", { status: "terminated", mobileDetected: true, terminationReason });
+    emitInterview(String(iv!._id), "interview:completed", { status: "terminated", terminationReason });
+    emitMonitor("interview:updated", { interviewId: String(iv!._id), status: "terminated", mobileDetected: true, terminationReason }, tenant);
+  }
+  ok(res, { analyzed: true, raised, action, terminationReason });
 }));
 
 export default r;

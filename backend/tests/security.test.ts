@@ -352,7 +352,7 @@ test("Virtual Interview: Schedule, Join, Identity Verification, Evaluation, Mobi
   assert.equal(comp.status, 200);
   assert.equal(comp.json.data.status, "completed");
 
-  // Schedule Interview 2 (interviews must NOT enforce mobile detection or tab-switch termination; restrictions are exam-only)
+  // Schedule Interview 2 (enforces examination-style mobile-phone & tab-switch restrictions + blocks re-entry)
   const iv2Res = await admA.req("POST", "/api/interviews", {
     title: "Technical Round 2",
     candidateId: String(stuA._id),
@@ -364,24 +364,24 @@ test("Virtual Interview: Schedule, Join, Identity Verification, Evaluation, Mobi
   const iv2Id = iv2Res.json.data._id;
 
   assert.equal((await stu1.req("POST", `/api/interviews/${iv2Id}/join`, { consent: true })).status, 200);
+  const tb = await stu1.req("POST", `/api/interviews/${iv2Id}/events`, {
+    eventId: "iv-tab-1",
+    type: "tab_switch",
+  });
+  assert.equal(tb.status, 200);
+  assert.equal(tb.json.data.action, "warning");
+
   const ph = await stu1.req("POST", `/api/interviews/${iv2Id}/events`, {
     eventId: "iv-phone-1",
     type: "possible_phone",
     meta: { confidence: 0.91 },
   });
   assert.equal(ph.status, 200);
-  assert.equal(ph.json.data.action, "none");
+  assert.equal(ph.json.data.action, "terminated");
 
-  const tb = await stu1.req("POST", `/api/interviews/${iv2Id}/events`, {
-    eventId: "iv-tab-1",
-    type: "tab_switch",
-  });
-  assert.equal(tb.status, 200);
-  assert.equal(tb.json.data.action, "none");
-
-  // Candidate can re-enter unrestricted interview cleanly
+  // Candidate cannot re-enter terminated interview
   const rejoinIv2 = await stu1.req("POST", `/api/interviews/${iv2Id}/join`, { consent: true });
-  assert.equal(rejoinIv2.status, 200);
+  assert.equal(rejoinIv2.status, 403);
 
   // Monitor filters work for completed interviews
   const compList = await admA.req("GET", "/api/proctoring/sessions?mode=interview&filter=completed");

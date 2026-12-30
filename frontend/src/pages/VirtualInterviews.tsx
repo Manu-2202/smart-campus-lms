@@ -1,9 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  AlertCircle, Calendar, CheckCircle2, Clock, Copy, ExternalLink,
-  Mail, Plus, ShieldAlert, Video,
+  Calendar, CheckCircle2, Clock, Copy, Mail, Plus, ShieldAlert, Video,
 } from "lucide-react";
 import { get, send } from "../lib/api";
 import { isStaff, isSuperAdmin, useAuth } from "../lib/auth";
@@ -66,20 +65,13 @@ export default function VirtualInterviews() {
   });
 
   const { data: students = [] } = useQuery({
-    queryKey: ["iv-students", activeCol || "all"],
-    queryFn: () => get("/admin/users", { ...(activeCol ? { collegeId: activeCol } : {}), role: "student", pageSize: 200 }),
-    enabled: staff,
-  });
-
-  const googleStatus = useQuery({
-    queryKey: ["google-meet-status"],
-    queryFn: () => get("/interviews/google/status"),
+    queryKey: ["iv-students", sa ? "all" : activeCol || "all"],
+    queryFn: () => get("/admin/users", { ...(!sa && activeCol ? { collegeId: activeCol } : {}), role: "student", pageSize: 500 }),
     enabled: staff,
   });
 
   const [tab, setTab] = useState<InterviewTab>("all");
   const [createOpen, setCreateOpen] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
   const [successMeeting, setSuccessMeeting] = useState<any>(null);
   const [viewMeeting, setViewMeeting] = useState<any>(null);
   const [formError, setFormError] = useState<string>("");
@@ -99,10 +91,9 @@ export default function VirtualInterviews() {
   };
   const [f, setF] = useState(blankForm);
 
-  // Handle deep-link ?action=schedule or Google OAuth redirect result
+  // Handle deep-link ?action=schedule
   useEffect(() => {
     const action = sp.get("action");
-    const gState = sp.get("google");
     if (action === "schedule" && staff) {
       setFormError("");
       setIdempotencyKey(newIdempotencyKey());
@@ -110,18 +101,14 @@ export default function VirtualInterviews() {
       sp.delete("action");
       setSp(sp, { replace: true });
     }
-    if (gState === "connected") {
-      toast.success("Google Calendar connected", "You can now create live Google Meet interview links.");
-      qc.invalidateQueries({ queryKey: ["google-meet-status"] });
-      sp.delete("google");
-      setSp(sp, { replace: true });
-    } else if (gState === "error") {
-      toast.error("Google connection failed", sp.get("reason") || "Could not authorize Google Calendar.");
-      sp.delete("google");
-      sp.delete("reason");
-      setSp(sp, { replace: true });
-    }
   }, [sp, staff]);
+
+  const lmsRoomUrlOf = (iv: any) => `${window.location.origin}/interview/${iv?._id}`;
+
+  const filteredStudents = useMemo(() => {
+    if (!sa || !activeCol) return students;
+    return students.filter((s: any) => String(s.collegeId?._id ?? s.collegeId ?? "") === String(activeCol));
+  }, [students, sa, activeCol]);
 
   const openCreateModal = () => {
     setF(blankForm);
@@ -148,27 +135,23 @@ export default function VirtualInterviews() {
     return list;
   }, [interviews, tab]);
 
-  const copyMeetUrl = async (url: string) => {
+  const copyRoomUrl = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
-      toast.success("Google Meet link copied", url);
+      toast.success("Interview room link copied", url);
     } catch {
-      toast.info("Copy Google Meet link", url);
+      toast.info("Copy interview room link", url);
     }
   };
 
   const shareByEmail = async (iv: any) => {
-    if (!iv?.googleMeetUrl) {
-      toast.warning("No Meet link", "This interview has no Google Meet URL to share.");
-      return;
-    }
     setSharingId(iv._id);
     try {
       const res = await send(`/interviews/${iv._id}/share-email`, {});
       if (res?.status === "skipped") {
-        toast.info("Email logged (SMTP/Resend not configured)", `Saved notice for ${res.recipient}. Configure RESEND_API_KEY in .env to deliver emails.`);
+        toast.info("Invitation logged (SMTP/Resend not configured)", `Saved notice for ${res.recipient}.`);
       } else {
-        toast.success("Invitation sent", `Google Meet link emailed to ${res?.recipient}.`);
+        toast.success("Invitation sent", `LMS Interview link emailed to ${res?.recipient}.`);
       }
     } catch (e: any) {
       toast.error("Email failed", e?.message || "Could not send invitation email");
@@ -177,7 +160,7 @@ export default function VirtualInterviews() {
     }
   };
 
-  const createGoogleMeet = async (e?: React.FormEvent) => {
+  const createInterviewMeeting = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (busy) return;
     setFormError("");
@@ -210,12 +193,22 @@ export default function VirtualInterviews() {
       return;
     }
 
+    if (activeCol && f.candidateId) {
+      const candObj = students.find((s: any) => String(s._id) === String(f.candidateId));
+      const candColId = String(candObj?.collegeId?._id ?? candObj?.collegeId ?? "");
+      if (candObj && candColId && candColId !== String(activeCol)) {
+        const colName = (colleges.data ?? []).find((c: any) => String(c._id) === String(activeCol))?.name || "selected college";
+        setFormError(`You selected college "${colName}", but candidate "${candObj.name}" belongs to "${candObj.collegeId?.name || "another college"}".`);
+        return;
+      }
+    }
+
     const durationMin = Math.max(5, Math.round((endDt.getTime() - startDt.getTime()) / 60000));
     setBusy(true);
     try {
       const created = await send("/interviews", {
         ...(activeCol ? { collegeId: activeCol } : {}),
-        createGoogleMeet: true,
+        createGoogleMeet: false,
         idempotencyKey,
         title: f.title.trim(),
         candidateId: f.candidateId || undefined,
@@ -232,7 +225,7 @@ export default function VirtualInterviews() {
       setSuccessMeeting(created);
       qc.invalidateQueries({ queryKey: ["interviews"] });
     } catch (err: any) {
-      const msg = err?.message || "Could not create Google Meet meeting.";
+      const msg = err?.message || "Could not create interview meeting.";
       setFormError(msg);
     } finally {
       setBusy(false);
@@ -286,21 +279,10 @@ export default function VirtualInterviews() {
     }
   };
 
-  const connectGoogleOAuth = async () => {
-    try {
-      const res = await get("/interviews/google/auth-url");
-      if (res?.url) window.location.href = res.url;
-    } catch (e: any) {
-      toast.error("Google OAuth unavailable", e?.message || "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in backend .env");
-    }
-  };
-
-  const gConf = googleStatus.data;
-
   return (
     <Page
-      title="Interviews"
-      subtitle="Schedule candidate interviews, generate Google Meet links, and track interview status"
+      title="Virtual Interviews"
+      subtitle="Conduct proctored live interviews inside Smart Campus LMS with exam-level AI & tab-switch protection"
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {sa && (
@@ -314,20 +296,6 @@ export default function VirtualInterviews() {
                 <option key={c._id} value={c._id}>{c.name}</option>
               ))}
             </select>
-          )}
-          {staff && (
-            <button
-              type="button"
-              onClick={() => setSetupOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                gConf?.configured
-                  ? "border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300"
-                  : "border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100/70 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300"
-              }`}
-            >
-              <span className={`h-1.5 w-1.5 rounded-full ${gConf?.configured ? "bg-emerald-500" : "bg-amber-500"}`} />
-              {gConf?.configured ? "Google Meet Connected" : "Google Setup"}
-            </button>
           )}
           {staff && (
             <button type="button" className="btn text-xs" onClick={openCreateModal}>
@@ -434,31 +402,33 @@ export default function VirtualInterviews() {
           },
           {
             key: "meet",
-            label: "Google Meet Link",
-            render: (iv: any) =>
-              iv.googleMeetUrl ? (
+            label: "LMS Interview Room",
+            render: (iv: any) => {
+              const closed = iv.status === "completed" || iv.status === "cancelled" || iv.status === "terminated";
+              return (
                 <div className="flex items-center gap-1.5">
-                  <a
-                    href={iv.googleMeetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                  <Link
+                    to={`/interview/${iv._id}`}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      closed
+                        ? "border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400"
+                        : "border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                    }`}
                   >
                     <Video size={12} className="shrink-0" />
-                    <span className="truncate">{iv.googleMeetUrl.replace("https://", "")}</span>
-                  </a>
+                    <span>{closed ? "View Room" : staff ? "Launch Interview" : "Join Interview"}</span>
+                  </Link>
                   <button
                     type="button"
-                    onClick={() => copyMeetUrl(iv.googleMeetUrl)}
+                    onClick={() => copyRoomUrl(lmsRoomUrlOf(iv))}
                     className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                    title="Copy Google Meet link"
+                    title="Copy interview room link"
                   >
                     <Copy size={13} />
                   </button>
                 </div>
-              ) : (
-                <span className="text-xs text-zinc-400">—</span>
-              ),
+              );
+            },
           },
           {
             key: "status",
@@ -481,30 +451,20 @@ export default function VirtualInterviews() {
               const closed = iv.status === "completed" || iv.status === "cancelled" || iv.status === "terminated";
               return (
                 <div className="flex items-center justify-end gap-1.5">
-                  {!closed && iv.googleMeetUrl && (
-                    <a
-                      href={iv.googleMeetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn !px-2.5 !py-1 text-xs"
-                    >
-                      <ExternalLink size={12} /> Join
-                    </a>
-                  )}
-                  {!closed && !iv.googleMeetUrl && (
+                  {!closed && (
                     <button
                       type="button"
                       className="btn !px-2.5 !py-1 text-xs"
                       onClick={() => nav(`/interview/${iv._id}`)}
                     >
-                      <ExternalLink size={12} /> Room
+                      <Video size={12} /> {staff ? "Launch" : "Join"}
                     </button>
                   )}
                   <DropdownMenu
                     actions={[
                       { label: "View Details", onClick: () => setViewMeeting(iv) },
-                      ...(iv.googleMeetUrl ? [{ label: "Copy Google Meet Link", onClick: () => copyMeetUrl(iv.googleMeetUrl) }] : []),
-                      ...(staff && iv.googleMeetUrl && !closed ? [{
+                      { label: "Copy Interview Link", onClick: () => copyRoomUrl(lmsRoomUrlOf(iv)) },
+                      ...(staff && !closed ? [{
                         label: sharingId === iv._id ? "Sending Email…" : "Share via Email",
                         onClick: () => shareByEmail(iv),
                       }] : []),
@@ -526,26 +486,11 @@ export default function VirtualInterviews() {
       {createOpen && (
       <Modal
         onClose={() => { if (!busy) setCreateOpen(false); }}
-        title="Create New Meeting"
-        subtitle="Creates a Google Calendar conference and generates an official Google Meet joining link."
+        title="Create Virtual Interview Meeting"
+        subtitle="Creates a proctored LMS Interview Room with examination-grade monitoring (webcam AI phone guard, tab switch & fullscreen enforcement)."
         size="lg"
       >
-        <form onSubmit={createGoogleMeet} className="space-y-4">
-          {!gConf?.configured && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-              <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600" />
-              <div className="space-y-1">
-                <div className="font-semibold">Google Calendar / Meet API is not configured yet</div>
-                <p className="text-amber-800/90 dark:text-amber-300/90">
-                  Real Google Meet links require backend OAuth 2.0 credentials (<code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, and <code>GOOGLE_REFRESH_TOKEN</code> or connected account).{" "}
-                  <button type="button" onClick={() => setSetupOpen(true)} className="font-semibold underline">
-                    View setup instructions
-                  </button>
-                </p>
-              </div>
-            </div>
-          )}
-
+        <form onSubmit={createInterviewMeeting} className="space-y-4">
           {formError && (
             <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
               <ShieldAlert size={15} className="mt-0.5 shrink-0" />
@@ -553,12 +498,13 @@ export default function VirtualInterviews() {
             </div>
           )}
 
-          {students.length > 0 && (
+          {filteredStudents.length > 0 && (
             <SelectField
               label="Select Registered Candidate (optional)"
               value={f.candidateId}
               onChange={e => {
-                const u = students.find((s: any) => s._id === e.target.value);
+                setFormError("");
+                const u = filteredStudents.find((s: any) => s._id === e.target.value);
                 setF(prev => ({
                   ...prev,
                   candidateId: e.target.value,
@@ -567,9 +513,9 @@ export default function VirtualInterviews() {
               }}
             >
               <option value="">Enter candidate details manually below…</option>
-              {students.map((s: any) => (
+              {filteredStudents.map((s: any) => (
                 <option key={s._id} value={s._id}>
-                  {s.name} ({s.email})
+                  {s.name} ({s.email}){sa && s.collegeId?.name ? ` — ${s.collegeId.name}` : ""}
                 </option>
               ))}
             </SelectField>
@@ -637,7 +583,7 @@ export default function VirtualInterviews() {
             </button>
             <button type="submit" className="btn text-xs" disabled={busy}>
               <Video size={14} />
-              {busy ? "Creating Google Meet…" : "Create Google Meet Meeting"}
+              {busy ? "Creating Meeting…" : "Create Interview Meeting"}
             </button>
           </div>
         </form>
@@ -648,8 +594,8 @@ export default function VirtualInterviews() {
       {successMeeting && (
       <Modal
         onClose={() => setSuccessMeeting(null)}
-        title="Meeting successfully created"
-        subtitle="Only the Google Meet joining link is generated and shared with candidates."
+        title="Interview Room created"
+        subtitle="Built-in Smart Campus Google Meet UI with exam-level candidate proctoring enabled."
         size="md"
       >
         <div className="space-y-4">
@@ -668,27 +614,28 @@ export default function VirtualInterviews() {
 
             <div className="space-y-1.5">
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                Google Meet Joining Link
+                LMS Interview Room Link
               </label>
               <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-                <a
-                  href={successMeeting.googleMeetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <Link
+                  to={`/interview/${successMeeting._id}`}
                   className="flex-1 truncate font-mono text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
                 >
-                  {successMeeting.googleMeetUrl}
-                </a>
+                  {lmsRoomUrlOf(successMeeting)}
+                </Link>
               </div>
             </div>
 
             <div className="grid gap-2 sm:grid-cols-3 pt-1">
+              <Link to={`/interview/${successMeeting._id}`} className="btn text-xs">
+                <Video size={13} /> Launch Room
+              </Link>
               <button
                 type="button"
-                className="btn text-xs"
-                onClick={() => copyMeetUrl(successMeeting.googleMeetUrl)}
+                className="btn-ghost text-xs"
+                onClick={() => copyRoomUrl(lmsRoomUrlOf(successMeeting))}
               >
-                <Copy size={13} /> Copy Google Meet Link
+                <Copy size={13} /> Copy Room Link
               </button>
               <button
                 type="button"
@@ -697,17 +644,6 @@ export default function VirtualInterviews() {
                 onClick={() => shareByEmail(successMeeting)}
               >
                 <Mail size={13} /> {sharingId === successMeeting._id ? "Sending…" : "Share via Email"}
-              </button>
-              <button
-                type="button"
-                className="btn-ghost text-xs"
-                onClick={() => {
-                  const m = successMeeting;
-                  setSuccessMeeting(null);
-                  setViewMeeting(m);
-                }}
-              >
-                View Interview
               </button>
             </div>
           </div>
@@ -755,30 +691,30 @@ export default function VirtualInterviews() {
               </div>
             )}
 
-            {viewMeeting.googleMeetUrl && (
-              <div className="space-y-2 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
-                <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">Google Meet Joining Link</div>
-                <div className="truncate font-mono text-xs text-zinc-800 dark:text-zinc-200">{viewMeeting.googleMeetUrl}</div>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <a href={viewMeeting.googleMeetUrl} target="_blank" rel="noopener noreferrer" className="btn !py-1.5 text-xs">
-                    <ExternalLink size={12} /> Open Meet
-                  </a>
-                  <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => copyMeetUrl(viewMeeting.googleMeetUrl)}>
-                    <Copy size={12} /> Copy Google Meet Link
+            <div className="space-y-2 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+              <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">LMS Virtual Interview Room</div>
+              <div className="truncate font-mono text-xs text-zinc-800 dark:text-zinc-200">{lmsRoomUrlOf(viewMeeting)}</div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {viewMeeting.status !== "completed" && viewMeeting.status !== "cancelled" && viewMeeting.status !== "terminated" && (
+                  <Link to={`/interview/${viewMeeting._id}`} className="btn !py-1.5 text-xs">
+                    <Video size={12} /> {staff ? "Launch Room" : "Join Interview"}
+                  </Link>
+                )}
+                <button type="button" className="btn-ghost !py-1.5 text-xs" onClick={() => copyRoomUrl(lmsRoomUrlOf(viewMeeting))}>
+                  <Copy size={12} /> Copy Room Link
+                </button>
+                {staff && viewMeeting.status !== "completed" && viewMeeting.status !== "cancelled" && viewMeeting.status !== "terminated" && (
+                  <button
+                    type="button"
+                    className="btn-ghost !py-1.5 text-xs"
+                    disabled={sharingId === viewMeeting._id}
+                    onClick={() => shareByEmail(viewMeeting)}
+                  >
+                    <Mail size={12} /> Share via Email
                   </button>
-                  {staff && (
-                    <button
-                      type="button"
-                      className="btn-ghost !py-1.5 text-xs"
-                      disabled={sharingId === viewMeeting._id}
-                      onClick={() => shareByEmail(viewMeeting)}
-                    >
-                      <Mail size={12} /> Share via Email
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
-            )}
+            </div>
 
             {staff && viewMeeting.status !== "completed" && viewMeeting.status !== "cancelled" && viewMeeting.status !== "terminated" && (
               <div className="flex justify-end gap-2 border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
@@ -791,53 +727,6 @@ export default function VirtualInterviews() {
               </div>
             )}
           </div>
-      </Modal>
-      )}
-
-      {/* Google Calendar / Meet Configuration Modal */}
-      {setupOpen && (
-      <Modal
-        onClose={() => setSetupOpen(false)}
-        title="Google Calendar & Meet Configuration"
-        subtitle="Connect OAuth 2.0 credentials on the backend so administrators can generate genuine Google Meet links."
-        size="md"
-      >
-        <div className="space-y-3.5 text-xs text-zinc-600 dark:text-zinc-300">
-          <div className="rounded-xl border border-zinc-200/80 bg-zinc-50 p-3 space-y-1.5 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex justify-between">
-              <span>OAuth Client Credentials</span>
-              <StatusBadge label={gConf?.hasClientCreds ? "Configured" : "Missing"} tone={gConf?.hasClientCreds ? "success" : "warning"} />
-            </div>
-            <div className="flex justify-between">
-              <span>Calendar Refresh Token</span>
-              <StatusBadge label={gConf?.hasRefreshToken ? "Connected" : "Missing"} tone={gConf?.hasRefreshToken ? "success" : "warning"} />
-            </div>
-            {gConf?.accountEmail && (
-              <div className="flex justify-between">
-                <span>Authorized Google Account</span>
-                <span className="font-medium text-zinc-900 dark:text-white">{gConf.accountEmail}</span>
-              </div>
-            )}
-          </div>
-
-          <ol className="list-decimal space-y-1.5 pl-4 leading-relaxed">
-            <li>Open Google Cloud Console, enable <b>Google Calendar API</b>, and create an <b>OAuth 2.0 Web Client</b>.</li>
-            <li>Add this Authorized Redirect URI in Google Cloud Console:
-              <div className="mt-1 rounded border border-zinc-200 bg-zinc-50 px-2 py-1 font-mono text-[11px] dark:border-zinc-800 dark:bg-zinc-900">
-                {gConf?.redirectUri || "http://localhost:4000/api/interviews/google/callback"}
-              </div>
-            </li>
-            <li>Set <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, and optionally <code>GOOGLE_REFRESH_TOKEN</code> in backend <code>.env</code> and restart the API server.</li>
-          </ol>
-
-          {sa && gConf?.hasClientCreds && (
-            <div className="flex justify-end pt-1">
-              <button type="button" className="btn text-xs" onClick={connectGoogleOAuth}>
-                <Video size={13} /> {gConf?.hasRefreshToken ? "Re-connect Google Account" : "Connect Google Account"}
-              </button>
-            </div>
-          )}
-        </div>
       </Modal>
       )}
     </Page>

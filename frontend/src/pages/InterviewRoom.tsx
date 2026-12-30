@@ -7,10 +7,14 @@ import {
 } from "lucide-react";
 import { get, send } from "../lib/api";
 import { ConfirmationDialog, StatusBadge, useToast } from "../components/ui";
+import { MediaConsentCheck } from "../components/MediaConsentCheck";
+import { useWebcamProctor } from "../lib/useWebcamProctor";
 import { useLiveCamBroadcast } from "../lib/useLiveCamBroadcast";
 import {
   MeetBottomBar, MeetLobby, MeetMobileHeader, MeetSideDrawer, fmtMeetClockSec,
 } from "../components/GoogleMeetPrimitives";
+
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 
 const DEFAULT_QUESTIONS = [
   "Walk through your background and strongest technical project.",
@@ -49,6 +53,19 @@ export default function InterviewRoom() {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [remoteStreamVersion, setRemoteStreamVersion] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
+
+  // Examination-grade proctoring restrictions (enforced for candidate)
+  const [camOk, setCamOk] = useState(true);
+  const [micOk, setMicOk] = useState(true);
+  const [warning, setWarning] = useState("");
+  const [fsDone, setFsDone] = useState(false);
+  const [fsOptedIn, setFsOptedIn] = useState(false);
+  const [fsExited, setFsExited] = useState(false);
+  const [focusLost, setFocusLost] = useState(false);
+  const [mobileAlertOnce, setMobileAlertOnce] = useState(false);
+  const [mediaErr, setMediaErr] = useState("");
+  const lastSwitch = useRef(0);
+  const mobileHandled = useRef(false);
 
   const [now, setNow] = useState(Date.now());
   const [offset, setOffset] = useState(0);
@@ -98,6 +115,7 @@ export default function InterviewRoom() {
 
   const role: "candidate" | "interviewer" = data?.role ?? "candidate";
   const iv = data?.interview;
+  const isRestrictedCandidate = role === "candidate";
 
   const acquirePreviewMedia = useCallback(async () => {
     try {
@@ -140,6 +158,7 @@ export default function InterviewRoom() {
     screenStreamRef.current?.getTracks().forEach(t => t.stop());
     screenStreamRef.current = null;
     remoteStreamRef.current = null;
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
   }, []);
 
   const load = useCallback(async () => {
@@ -152,9 +171,11 @@ export default function InterviewRoom() {
       setRecommendation(res.interview?.recommendation ?? "pending");
       if (res.interview?.startedAt && res.interview?.durationMin) {
         setDeadlineAt(new Date(res.interview.startedAt).getTime() + res.interview.durationMin * 60_000);
+      } else if (res.interview?.endTime) {
+        setDeadlineAt(new Date(res.interview.endTime).getTime());
       }
       if (res.interview?.status === "terminated") {
-        setTermReason(res.interview.terminationReason || (res.interview.mobileDetected ? "Terminated – Policy Violation" : "Terminated"));
+        setTermReason(res.interview.terminationReason || (res.interview.mobileDetected ? "Terminated – Mobile Phone Detected" : "Terminated"));
         setDone("terminated");
       } else if (res.interview?.status === "completed") {
         setDone("completed");
@@ -168,9 +189,9 @@ export default function InterviewRoom() {
   useEffect(() => () => stopEverything(), [stopEverything]);
 
   useEffect(() => {
-    if (!iv || joined || done) return;
+    if (!iv || joined || done || role === "candidate") return;
     void acquirePreviewMedia();
-  }, [iv?._id, joined, done, acquirePreviewMedia]);
+  }, [iv?._id, joined, done, role, acquirePreviewMedia]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 500);
@@ -186,7 +207,7 @@ export default function InterviewRoom() {
     }
   }, []);
 
-  useEffect(() => { attachLocalPreview(); }, [joined, camOn, sharing, attachLocalPreview]);
+  useEffect(() => { attachLocalPreview(); }, [joined, camOn, sharing, fsDone, camOk, micOk, attachLocalPreview]);
 
   useEffect(() => {
     if (screenPreviewRef.current && screenStreamRef.current) {
@@ -209,6 +230,187 @@ export default function InterviewRoom() {
       el.play().catch(() => {});
     });
   }, [remoteStream, remoteStreamVersion, peerMedia.cam, peerMedia.sharing]);
+
+  const report = useCallback(async (type: string, meta?: any) => {
+    if (!interviewId || done) return;
+    if (type === "possible_phone") {
+      if (mobileHandled.current) return;
+      mobileHandled.current = true;
+      setMobileAlertOnce(true);
+      setTermReason("Terminated – Mobile Phone Detected");
+      const normMeta = typeof meta === "number" ? { confidence: meta } : (meta ?? {});
+      try {
+        await send(`/interviews/${interviewId}/events`, {
+          eventId: uid(),
+          type: "possible_phone",
+          description: "Mobile phone detected via webcam analysis.",
+          meta: { ...normMeta, source: "browser_camera" },
+        });
+      } catch { /* ignore */ }
+      setTimeout(() => {
+        stopEverything();
+        setMobileAlertOnce(false);
+        setDone("terminated");
+      }, 2000);
+      return;
+    }
+    try {
+      const r = await send(`/interviews/${interviewId}/events`, { eventId: uid(), type, meta });
+      if (r.action === "warning") setWarning(`Warning ${r.tabSwitches}: leaving the interview tab is recorded.`);
+      if (r.action === "final_warning") setWarning("FINAL WARNING: one more tab switch will terminate your interview.");
+      if (r.action === "terminated") {
+        setTermReason(r.terminationReason || "Terminated due to policy violations");
+        stopEverything();
+        setDone("terminated");
+      }
+    } catch { /* offline */ }
+  }, [interviewId, done, stopEverything]);
+
+  // Candidate Clipboard / Right-Click / DevTools Shortcuts Blocking (identical to Examinations)
+  const interviewOpenForCandidate = !!(joined && isRestrictedCandidate && !done && !mobileAlertOnce);
+  useEffect(() => {
+    if (!interviewOpenForCandidate) return;
+    const block = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { (e as ClipboardEvent).clipboardData?.setData?.("text/plain", ""); } catch { /* ignore */ }
+      if (e.type !== "dragstart") {
+        setWarning("Copy, cut, and paste are disabled during the virtual interview.");
+        void report("clipboard_attempt", { kind: e.type });
+      }
+    };
+    const beforeInput = (e: Event) => {
+      const it = (e as InputEvent).inputType;
+      if (it === "insertFromPaste" || it === "insertFromPasteAsQuotation" || it === "insertFromDrop" || it === "deleteByCut") {
+        e.preventDefault();
+        e.stopPropagation();
+        setWarning("Copy, cut, and paste are disabled during the virtual interview.");
+        void report("clipboard_attempt", { kind: it });
+      }
+    };
+    const ctx = (e: Event) => { e.preventDefault(); e.stopPropagation(); };
+    const keys = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      const c = e.code;
+      if ((e.altKey && !e.ctrlKey) || e.key === "F12" || ((e.ctrlKey || e.metaKey) && e.shiftKey && ["i", "j", "c"].includes(k))) {
+        e.preventDefault(); e.stopPropagation(); return;
+      }
+      const isClipboardShortcut =
+        ((e.ctrlKey || e.metaKey) && (["c", "v", "x", "p", "s", "u"].includes(k) || ["KeyC", "KeyV", "KeyX", "Insert"].includes(c))) ||
+        (e.shiftKey && (c === "Insert" || c === "Delete"));
+      if (isClipboardShortcut) {
+        e.preventDefault();
+        e.stopPropagation();
+        setWarning("Clipboard shortcuts (Ctrl+C, Ctrl+V, Ctrl+X) are disabled during the interview.");
+        void report("clipboard_attempt", { kind: c || k });
+      }
+    };
+    ["copy", "cut", "paste", "dragstart", "drop"].forEach(n => document.addEventListener(n, block, true));
+    document.addEventListener("beforeinput", beforeInput, true);
+    document.addEventListener("contextmenu", ctx, true);
+    document.addEventListener("keydown", keys, true);
+    return () => {
+      ["copy", "cut", "paste", "dragstart", "drop"].forEach(n => document.removeEventListener(n, block, true));
+      document.removeEventListener("beforeinput", beforeInput, true);
+      document.removeEventListener("contextmenu", ctx, true);
+      document.removeEventListener("keydown", keys, true);
+    };
+  }, [interviewOpenForCandidate, report]);
+
+  const mediaBlocked = isRestrictedCandidate && (!camOk || !micOk);
+  const activeRestrictedSession = !!(joined && isRestrictedCandidate && fsDone && !mediaBlocked && !fsExited && !focusLost && !mobileAlertOnce && !done);
+
+  // Candidate Tab Switch & Window Blur Detection
+  useEffect(() => {
+    if (!activeRestrictedSession) return;
+    const onLeave = () => {
+      const t = Date.now();
+      setFocusLost(true);
+      if (t - lastSwitch.current > 1000) {
+        lastSwitch.current = t;
+        void report("tab_switch", { reason: document.visibilityState === "hidden" ? "visibility" : "window_blur" });
+      }
+    };
+    const vis = () => { if (document.visibilityState === "hidden") onLeave(); };
+    const blur = () => onLeave();
+    document.addEventListener("visibilitychange", vis);
+    window.addEventListener("blur", blur);
+    const unload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", unload);
+    return () => {
+      document.removeEventListener("visibilitychange", vis);
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("beforeunload", unload);
+    };
+  }, [activeRestrictedSession, report]);
+
+  const enterFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.();
+      setFsOptedIn(true);
+      setFsExited(false);
+    } catch { setFsOptedIn(false); }
+    setFsDone(true);
+  };
+
+  useEffect(() => {
+    if (!isRestrictedCandidate || !fsOptedIn || !fsDone || done) return;
+    const onFs = () => {
+      if (!document.fullscreenElement) {
+        setFsExited(true);
+        if (!mediaBlocked) void report("fullscreen_exit");
+      } else {
+        setFsExited(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, [isRestrictedCandidate, fsOptedIn, fsDone, done, mediaBlocked, report]);
+
+  const reconnectMedia = async () => {
+    setMediaErr("");
+    try {
+      localStreamRef.current?.getTracks().forEach(t => t.stop());
+      const s = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      localStreamRef.current = s;
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = s;
+        localVideoRef.current.play().catch(() => {});
+      }
+      setCamOk(true);
+      setMicOk(true);
+      setCamOn(true);
+      setMicOn(true);
+      void report("camera_restored");
+      void report("mic_restored");
+    } catch (e: any) {
+      setMediaErr(e?.message || "Camera/Microphone permission denied. Enable access in browser site settings.");
+    }
+  };
+
+  // Candidate Webcam AI Proctoring + Mobile Phone Detection (same hook as ExamRoom)
+  useWebcamProctor({
+    enabled: !!(joined && isRestrictedCandidate && !done && !mobileAlertOnce),
+    requireCamera: true,
+    requireMic: true,
+    detectMicNoise: true,
+    videoRef: localVideoRef,
+    streamRef: localStreamRef,
+    onReportEvent: async (type, meta) => {
+      if (type !== "possible_phone") return report(type, meta);
+    },
+    onCameraStatus: ok => setCamOk(ok),
+    onMicStatus: ok => setMicOk(ok),
+    onWarning: w => setWarning(w),
+    onMobileDetected: confidence => { void report("possible_phone", { confidence }); },
+    onFallbackFrame: async image => {
+      const r = await send(`/interviews/${interviewId}/frame`, { image }).catch(() => null);
+      if (r?.action === "terminated") void report("possible_phone", { source: "ai_service" });
+    },
+  });
 
   useEffect(() => {
     if (!joined || !interviewId || done) return;
@@ -400,8 +602,23 @@ export default function InterviewRoom() {
       if (!panelOpenRef.current || panelTabRef.current !== "chat") setUnreadChat(c => c + 1);
       setMessages(prev => (prev.some(x => x.id === m.id) ? prev : [...prev, m]));
     });
-    socket.on("interview:updated", (patch: any) => setData((prev: any) => prev ? ({ ...prev, interview: { ...prev.interview, ...patch } }) : prev));
-    socket.on("interview:completed", () => { stopEverything(); setDone("completed"); });
+    socket.on("interview:updated", (patch: any) => {
+      setData((prev: any) => prev ? ({ ...prev, interview: { ...prev.interview, ...patch } }) : prev);
+      if (patch?.status === "terminated") {
+        stopEverything();
+        setTermReason(patch.terminationReason || "Terminated due to policy violation");
+        setDone("terminated");
+      }
+    });
+    socket.on("interview:completed", (d: any) => {
+      stopEverything();
+      if (d?.status === "terminated") {
+        setTermReason(d.terminationReason || "Terminated due to policy violation");
+        setDone("terminated");
+      } else {
+        setDone("completed");
+      }
+    });
 
     return () => {
       alive = false;
@@ -414,13 +631,41 @@ export default function InterviewRoom() {
   }, [joined, interviewId, role, done, stopEverything]);
 
   useLiveCamBroadcast({
-    enabled: !!(joined && role === "candidate" && camOn && !done),
+    enabled: !!(joined && role === "candidate" && camOn && !done && !mobileAlertOnce),
     kind: "interview",
     sessionId: interviewId,
     streamRef: localStreamRef,
   });
 
-  const handleJoinRoom = async () => {
+  // Auto-close interview cleanly when endTime / deadlineAt is reached
+  const remaining = deadlineAt ? Math.max(0, Math.floor((deadlineAt - (now + offset)) / 1000)) : (iv?.durationMin ?? 30) * 60;
+  useEffect(() => {
+    if (joined && !done && deadlineAt && remaining === 0) {
+      stopEverything();
+      setDone("completed");
+    }
+  }, [joined, done, deadlineAt, remaining, stopEverything]);
+
+  const confirmCandidateJoin = async (stream: MediaStream | null) => {
+    setJoining(true);
+    setErr("");
+    try {
+      localStreamRef.current = stream;
+      setCamOk(!!stream?.getVideoTracks().some(t => t.readyState === "live"));
+      setMicOk(!!stream?.getAudioTracks().some(t => t.readyState === "live"));
+      const r = await send(`/interviews/${interviewId}/join`, { consent: true });
+      if (r.deadlineAt) setDeadlineAt(new Date(r.deadlineAt).getTime());
+      if (r.serverNow) setOffset(r.serverNow - Date.now());
+      setJoined(true);
+    } catch (e: any) {
+      stream?.getTracks().forEach(t => t.stop());
+      setErr(e?.message || "Failed to join virtual interview");
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const handleInterviewerJoin = async () => {
     setJoining(true);
     setErr("");
     try {
@@ -462,6 +707,10 @@ export default function InterviewRoom() {
   };
 
   const toggleCam = () => {
+    if (joined && isRestrictedCandidate) {
+      toast.warning("Camera required", "Camera must remain active during proctored interview.");
+      return;
+    }
     const next = !camOn;
     (joined ? localStreamRef.current : lobbyStreamRef.current)?.getVideoTracks().forEach(t => { t.enabled = next; });
     camOnRef.current = next;
@@ -510,6 +759,7 @@ export default function InterviewRoom() {
   };
 
   const toggleScreenShare = async () => {
+    if (isRestrictedCandidate) return;
     if (sharing) {
       screenStreamRef.current?.getTracks().forEach(t => t.stop());
       screenStreamRef.current = null;
@@ -609,12 +859,12 @@ export default function InterviewRoom() {
           <div className={`mx-auto grid h-14 w-14 place-items-center rounded-full ${terminated ? "bg-red-500/20 text-red-400" : "bg-emerald-500/20 text-emerald-400"}`}>
             {terminated ? <ShieldAlert size={28} /> : <CheckCircle2 size={28} />}
           </div>
-          <h2 className="text-xl font-normal text-white">
-            {terminated ? (termReason || "Terminated – Policy Violation") : "You left the meeting"}
+          <h2 className={`text-xl font-normal ${terminated ? "text-red-400" : "text-white"}`}>
+            {terminated ? (termReason || "Terminated – Policy Violation") : "Virtual Interview Completed"}
           </h2>
           <p className="text-xs text-[#9aa0a6]">
             {terminated
-              ? "This interview session was ended and recorded. Re-entry is blocked."
+              ? "This interview session was terminated due to a violation of guidelines and permanently recorded. Re-entry is blocked."
               : "The virtual interview session has ended and evaluation notes were saved. No audio or video was recorded."}
           </p>
           <button
@@ -642,9 +892,24 @@ export default function InterviewRoom() {
   const remoteName = role === "candidate" ? (iv.interviewer?.name || "Interviewer") : (iv.candidate?.name || "Candidate");
 
   if (!joined) {
+    if (role === "candidate") {
+      return (
+        <MediaConsentCheck
+          mode="interview"
+          title={iv.title}
+          requireCamera
+          requireMic
+          busy={joining}
+          error={err}
+          onConfirm={confirmCandidateJoin}
+          onCancel={() => { stopEverything(); nav("/"); }}
+        />
+      );
+    }
+
     return (
       <MeetLobby
-        badge={role === "candidate" ? "Virtual Interview · Candidate" : "Virtual Interview · Interviewer"}
+        badge="Virtual Interview · Interviewer"
         title={iv.title}
         stream={lobbyStream}
         micOn={micOn}
@@ -653,9 +918,9 @@ export default function InterviewRoom() {
         onToggleCam={toggleCam}
         onRetryMedia={() => void acquirePreviewMedia()}
         mediaError={err}
-        primaryLabel={role === "interviewer" ? "Join interview" : "Join now"}
+        primaryLabel="Join interview"
         busy={joining}
-        onJoin={handleJoinRoom}
+        onJoin={handleInterviewerJoin}
         onBack={() => { stopEverything(); nav("/"); }}
         onCopyLink={() => { navigator.clipboard.writeText(shareUrl); toast.success("Interview link copied", shareUrl); }}
         userLabel={selfName}
@@ -667,14 +932,13 @@ export default function InterviewRoom() {
         ]}
         notice={
           <div className="rounded-xl border border-white/10 bg-[#3c4043]/40 px-3.5 py-2.5 text-xs text-[#9aa0a6]">
-            Encrypted peer-to-peer WebRTC call. No audio, video, or screen recording is stored.
+            Encrypted peer-to-peer WebRTC call with exam-grade candidate proctoring enabled.
           </div>
         }
       />
     );
   }
 
-  const remaining = deadlineAt ? Math.max(0, Math.floor((deadlineAt - (now + offset)) / 1000)) : iv.durationMin * 60;
   const remainingLabel = fmtMeetClockSec(remaining);
   const toggleSidePanel = (tab: "chat" | "participants" | "details" | "eval") => {
     if (panelOpen && panelTab === tab) {
@@ -796,8 +1060,23 @@ export default function InterviewRoom() {
     </div>
   );
 
+  const stopClip = (e: any) => {
+    if (!isRestrictedCandidate) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
   return (
-    <div ref={rootRef} className="flex h-[100dvh] flex-col overflow-hidden bg-[#202124] text-[#e8eaed]">
+    <div
+      ref={rootRef}
+      className={`flex h-[100dvh] flex-col overflow-hidden bg-[#202124] text-[#e8eaed] ${isRestrictedCandidate ? "select-none" : ""}`}
+      onCopy={stopClip}
+      onCut={stopClip}
+      onPaste={stopClip}
+      onDrop={stopClip}
+      onDragStart={stopClip}
+      onContextMenu={stopClip}
+    >
       <MeetMobileHeader
         title={iv.title}
         subtitle={`${remoteName} · ${peerConnected ? "Connected" : "Waiting"}`}
@@ -809,6 +1088,13 @@ export default function InterviewRoom() {
         onOpenPeople={() => toggleSidePanel("participants")}
         extraBadge={iv.identityVerified ? <StatusBadge label="ID Verified" tone="indigo" /> : undefined}
       />
+
+      {warning && (
+        <div className="shrink-0 flex items-center justify-between gap-2 bg-amber-500/20 border-b border-amber-500/40 px-4 py-2 text-xs text-amber-200">
+          <span><b>Proctor Notice:</b> {warning}</span>
+          <button type="button" onClick={() => setWarning("")} className="text-[11px] underline">Dismiss</button>
+        </div>
+      )}
 
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Main Google Meet Video Stage */}
@@ -854,7 +1140,7 @@ export default function InterviewRoom() {
                 : panelTab === "participants"
                   ? `People (${peerConnected ? 2 : 1})`
                   : panelTab === "eval"
-                    ? (role === "interviewer" ? "Interview Evaluation" : "Guidelines")
+                    ? (role === "interviewer" ? "Interview Evaluation" : "Restrictions & Info")
                     : "Meeting details"
             }
             onClose={() => setPanelOpen(false)}
@@ -863,7 +1149,7 @@ export default function InterviewRoom() {
               {([
                 ["chat", `Chat (${messages.length})`],
                 ["participants", "People"],
-                ["eval", role === "interviewer" ? "Evaluate" : "Guide"],
+                ["eval", role === "interviewer" ? "Evaluate" : "Rules"],
                 ["details", "Info"],
               ] as const).map(([k, lbl]) => (
                 <button
@@ -1014,10 +1300,13 @@ export default function InterviewRoom() {
                   </>
                 ) : (
                   <div className="rounded-xl bg-[#3c4043]/50 p-3.5 space-y-2 text-[#e8eaed]">
-                    <div className="font-medium text-white">Interview Session Guidelines</div>
+                    <div className="font-medium text-white">Proctored Interview Rules</div>
                     <ul className="list-disc pl-4 space-y-1.5 text-[#9aa0a6]">
-                      <li>Keep your camera and microphone unmuted when speaking.</li>
-                      <li>No video, audio, or screen recording is stored by the platform.</li>
+                      <li>Stay in full-screen mode and remain on this interview tab.</li>
+                      <li>Repeated tab switching terminates the session automatically.</li>
+                      <li>Mobile phone detection immediately terminates the interview.</li>
+                      <li>Copy, paste, cut, and right-click actions are disabled.</li>
+                      <li>Camera and microphone must stay connected throughout.</li>
                     </ul>
                   </div>
                 )}
@@ -1059,7 +1348,7 @@ export default function InterviewRoom() {
         camOn={camOn}
         handRaised={handRaised}
         sharing={sharing}
-        canShare
+        canShare={!isRestrictedCandidate}
         onToggleMic={toggleMic}
         onToggleCam={toggleCam}
         onToggleHand={toggleHand}
@@ -1093,6 +1382,101 @@ export default function InterviewRoom() {
           </button>
         ) : undefined}
       />
+
+      {/* Candidate Examination-Grade Restrictions Overlays */}
+      {isRestrictedCandidate && !fsDone && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#292a2d] p-6 space-y-4 shadow-2xl text-white">
+            <h3 className="text-lg font-medium">Full-Screen Proctored Interview</h3>
+            <p className="text-xs text-[#9aa0a6]">
+              Enter full-screen mode to begin your interview. Switching tabs, exiting full screen, or showing a mobile phone will trigger warnings or immediate termination.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setFsDone(true)}
+                className="rounded-full border border-white/20 px-4 py-2 text-xs text-[#e8eaed] hover:bg-white/5"
+              >
+                Skip Full Screen
+              </button>
+              <button
+                type="button"
+                onClick={enterFullscreen}
+                className="rounded-full bg-[#8ab4f8] px-5 py-2 text-xs font-medium text-[#202124] hover:bg-[#aecbfa]"
+              >
+                Enter Full Screen
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isRestrictedCandidate && fsDone && mediaBlocked && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-2xl border border-red-500/50 bg-[#292a2d] p-6 space-y-3 text-white shadow-2xl">
+            <h3 className="text-base font-semibold text-red-400">Camera / Microphone Disconnected</h3>
+            <p className="text-xs text-[#9aa0a6]">
+              Continuous webcam and microphone access is required during the interview.
+            </p>
+            {mediaErr && <p className="text-xs font-medium text-red-400">{mediaErr}</p>}
+            <button
+              type="button"
+              onClick={reconnectMedia}
+              className="w-full rounded-full bg-[#8ab4f8] py-2.5 text-xs font-medium text-[#202124] hover:bg-[#aecbfa]"
+            >
+              Reconnect Camera &amp; Microphone
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isRestrictedCandidate && fsDone && !mediaBlocked && fsExited && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#292a2d] p-6 space-y-3 text-white shadow-2xl">
+            <h3 className="text-base font-semibold">Full-Screen Mode Exited</h3>
+            <p className="text-xs text-[#9aa0a6]">Return to full screen to continue your interview.</p>
+            <button
+              type="button"
+              onClick={enterFullscreen}
+              className="w-full rounded-full bg-[#8ab4f8] py-2.5 text-xs font-medium text-[#202124] hover:bg-[#aecbfa]"
+            >
+              Return to Full Screen
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isRestrictedCandidate && fsDone && !mediaBlocked && !fsExited && focusLost && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#292a2d] p-6 space-y-3 text-white shadow-2xl">
+            <h3 className="text-base font-semibold text-amber-400">Window / Tab Switch Detected</h3>
+            <p className="text-xs text-[#e8eaed]">{warning || "Switching tabs or leaving the interview window is prohibited."}</p>
+            <button
+              type="button"
+              onClick={() => setFocusLost(false)}
+              className="w-full rounded-full bg-[#8ab4f8] py-2.5 text-xs font-medium text-[#202124] hover:bg-[#aecbfa]"
+            >
+              Acknowledge &amp; Resume
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mobileAlertOnce && (
+        <div className="fixed inset-0 z-[95] grid place-items-center bg-red-950/90 p-4 backdrop-blur-md">
+          <div className="w-full max-w-lg rounded-2xl border-2 border-red-500 bg-[#292a2d] p-6 space-y-4 text-center shadow-2xl">
+            <div className="mx-auto grid h-16 w-16 animate-pulse place-items-center rounded-full bg-red-500/20 text-red-400">
+              <ShieldAlert size={36} />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-2xl font-extrabold tracking-tight text-red-400">MOBILE PHONE DETECTED</h2>
+              <p className="text-xs font-medium text-[#e8eaed]">
+                Your virtual interview has been terminated due to a violation of examination guidelines.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmationDialog
         open={confirmEnd}

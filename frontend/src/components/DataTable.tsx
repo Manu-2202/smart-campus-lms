@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowUpDown, ChevronLeft, ChevronRight, MoreHorizontal, Search } from "lucide-react";
 
 export type BadgeTone = "neutral" | "indigo" | "success" | "warning" | "danger" | "info";
@@ -30,28 +31,66 @@ export interface MenuAction {
 
 export function DropdownMenu({ actions }: { actions: MenuAction[] }) {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; right: number; openUp: boolean }>({ top: 0, right: 0, openUp: false });
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const updatePos = () => {
+    const r = btnRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const estHeight = Math.min(280, actions.length * 34 + 14);
+    const spaceBelow = window.innerHeight - r.bottom;
+    const openUp = spaceBelow < estHeight + 12 && r.top > estHeight + 12;
+    setPos({
+      top: openUp ? Math.max(8, r.top - estHeight - 6) : Math.min(window.innerHeight - estHeight - 8, r.bottom + 6),
+      right: Math.max(8, window.innerWidth - r.right),
+      openUp,
+    });
+  };
 
   useEffect(() => {
     if (!open) return;
-    const onDoc = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false); };
+    updatePos();
+    const onDoc = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onScrollOrResize = () => setOpen(false);
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [open]);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, actions.length]);
 
   if (!actions.length) return null;
   return (
-    <div ref={wrapRef} className="relative inline-block text-left">
+    <div className="relative inline-block text-left">
       <button
+        ref={btnRef}
         type="button"
-        onClick={() => setOpen(o => !o)}
+        onClick={() => {
+          if (!open) updatePos();
+          setOpen(o => !o);
+        }}
         className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-white"
         aria-label="Row actions"
       >
         <MoreHorizontal size={16} />
       </button>
-      {open && (
-        <div className="animate-scale-in absolute right-0 z-30 mt-1 w-44 origin-top-right rounded-xl border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-800 dark:bg-[#111114]">
+      {open && typeof document !== "undefined" && createPortal(
+        <div
+          ref={menuRef}
+          style={{ top: pos.top, right: pos.right }}
+          className={`animate-scale-in fixed z-[140] w-48 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-2xl dark:border-zinc-800 dark:bg-[#111114] ${pos.openUp ? "origin-bottom-right" : "origin-top-right"}`}
+        >
           {actions.map((a, idx) => (
             <button
               key={idx}
@@ -67,7 +106,8 @@ export function DropdownMenu({ actions }: { actions: MenuAction[] }) {
               {a.label}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

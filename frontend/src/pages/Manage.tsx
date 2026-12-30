@@ -105,6 +105,9 @@ function ExamWizardSection({
   const toast = useToast();
   const { confirm } = useConfirm();
 
+  const colleges = useQuery({ queryKey: ["colleges"], queryFn: () => get("/colleges"), enabled: sa });
+  const [step4Colleges, setStep4Colleges] = useState<string[]>([]);
+
   const qs = useQuery({ queryKey: ["qbank", collegeId], queryFn: () => get("/examinations/questions", { collegeId, pageSize: 500 }) });
   const { data: exams = [], isLoading } = useQuery({ queryKey: ["exams", true, collegeId], queryFn: () => get("/examinations", { collegeId, pageSize: 200 }) });
   const prevPapers = useQuery({ queryKey: ["prev-papers", collegeId], queryFn: () => get("/examinations/previous-papers", { collegeId }) });
@@ -977,12 +980,77 @@ function ExamWizardSection({
               <div><div className="text-xs text-slate-500">Duration &amp; Marks</div><div className="font-semibold">{f.durationMin} min · {f.questions.length} Qs · {totalSelectedMarks} Marks</div></div>
               <div><div className="text-xs text-slate-500">Security</div><div className="font-semibold">{f.policy?.requireCamera ? "Webcam + AI Phone Guard" : "Standard"} · Tab Limit {f.policy?.tabSwitchTerminateAt ?? 3}</div></div>
             </div>
-            <div>
-              <div className="mb-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Assign Specific Users {sa ? "(search across all tutors/colleges — leave blank for tutor eligibility)" : "(optional — leave blank for tutor eligibility)"}
+
+            {sa && (colleges.data ?? []).length > 0 && (
+              <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/40">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-zinc-700 dark:text-zinc-200">Tutor / College Scope</span>
+                  {step4Colleges.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStep4Colleges([])}
+                      className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      Show all tutors
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(colleges.data ?? []).map((col: any) => {
+                    const cid = String(col._id);
+                    const checked = step4Colleges.includes(cid);
+                    return (
+                      <label
+                        key={cid}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                          checked
+                            ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"
+                            : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="h-3.5 w-3.5 accent-indigo-600"
+                          checked={checked}
+                          onChange={() =>
+                            setStep4Colleges(prev => prev.includes(cid) ? prev.filter(x => x !== cid) : [...prev, cid])
+                          }
+                        />
+                        <span>{col.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
-              <StudentAssigner selected={f.eligibleStudents} onChange={ids => setF((p: any) => ({ ...p, eligibleStudents: ids }))} collegeId={sa ? undefined : collegeId} maxHeight="max-h-40" />
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                  Universal Student Search ({f.eligibleStudents.length > 0 ? `${f.eligibleStudents.length} selected` : "All eligible students"})
+                </label>
+                {f.eligibleStudents.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setF((p: any) => ({ ...p, eligibleStudents: [] }))}
+                    className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    Reset to all students
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-zinc-500">
+                Search by student name, email, roll no, tutor, or department. Leave unselected for tutor eligibility.
+              </p>
+              <StudentAssigner
+                selected={f.eligibleStudents}
+                onChange={ids => setF((p: any) => ({ ...p, eligibleStudents: ids }))}
+                collegeId={sa ? undefined : collegeId}
+                collegeIds={sa && step4Colleges.length > 0 ? step4Colleges : undefined}
+                maxHeight="max-h-60"
+              />
             </div>
+
             <ToggleSwitch
               label="Publish Immediately"
               description="Make examination visible to eligible candidates during the scheduled window."

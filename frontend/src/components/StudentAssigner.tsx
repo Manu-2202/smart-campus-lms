@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { get } from "../lib/api";
 
-export function StudentAssigner({ selected, onChange, collegeId, maxHeight = "max-h-44" }: { selected: string[]; onChange: (ids: string[]) => void; collegeId?: string; maxHeight?: string }) {
+export function StudentAssigner({ selected, onChange, collegeId, collegeIds, maxHeight = "max-h-44" }: { selected: string[]; onChange: (ids: string[]) => void; collegeId?: string; collegeIds?: string[]; maxHeight?: string }) {
   const [search, setSearch] = useState("");
   const { data: students = [], isLoading } = useQuery({
     queryKey: ["students-list", collegeId ?? "all"],
@@ -26,10 +26,14 @@ export function StudentAssigner({ selected, onChange, collegeId, maxHeight = "ma
   }, [students, remoteSearch]);
 
   const filtered = useMemo(() => {
+    const colSet = collegeIds?.length ? new Set(collegeIds.map(String)) : null;
+    const base = colSet
+      ? allStudents.filter((u: any) => colSet.has(String(u.collegeId?._id ?? u.collegeId ?? "")))
+      : allStudents;
     const q = qTrim.toLowerCase();
-    if (!q) return allStudents;
+    if (!q) return base;
     const terms = q.split(/\s+/).filter(Boolean);
-    return allStudents.filter((u: any) => {
+    return base.filter((u: any) => {
       const haystack = [
         u.name,
         u.email,
@@ -46,7 +50,7 @@ export function StudentAssigner({ selected, onChange, collegeId, maxHeight = "ma
         .toLowerCase();
       return terms.every(t => haystack.includes(t));
     });
-  }, [allStudents, qTrim]);
+  }, [allStudents, qTrim, collegeIds]);
 
   const selSet = useMemo(() => new Set(selected), [selected]);
   const toggle = (id: string) => onChange(selSet.has(id) ? selected.filter(x => x !== id) : [...selected, id]);

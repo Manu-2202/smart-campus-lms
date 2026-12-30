@@ -38,9 +38,7 @@ function PeerVideo({ tile, className = "" }: { tile: PeerTile; className?: strin
   useEffect(() => {
     const el = ref.current;
     if (!el || !tile.stream) return;
-    if (el.srcObject !== tile.stream) {
-      el.srcObject = tile.stream;
-    }
+    el.srcObject = tile.stream;
     el.muted = false;
     setAutoplayMuted(false);
     el.play().catch(() => {
@@ -210,6 +208,7 @@ export default function LiveClassRoom() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const pcsRef = useRef<Record<string, RTCPeerConnection>>({});
+  const remoteStreamsRef = useRef<Record<string, MediaStream>>({});
   const iceQueueRef = useRef<Record<string, RTCIceCandidateInit[]>>({});
   const joiningRef = useRef(false);
 
@@ -399,6 +398,7 @@ export default function LiveClassRoom() {
   const stopMediaAndSocket = () => {
     Object.values(pcsRef.current).forEach(pc => { try { pc.close(); } catch { /* ignore */ } });
     pcsRef.current = {};
+    remoteStreamsRef.current = {};
     try { socketRef.current?.emit("class:leave", classId); } catch { /* ignore */ }
     try { socketRef.current?.disconnect(); } catch { /* ignore */ }
     socketRef.current = null;
@@ -602,6 +602,7 @@ export default function LiveClassRoom() {
       // Tear down any previous stale socket/peer connections before opening a fresh room session
       Object.values(pcsRef.current).forEach(pc => { try { pc.close(); } catch { /* ignore */ } });
       pcsRef.current = {};
+      remoteStreamsRef.current = {};
       iceQueueRef.current = {};
       try { socketRef.current?.disconnect(); } catch { /* ignore */ }
       socketRef.current = null;
@@ -678,17 +679,27 @@ export default function LiveClassRoom() {
           pc.addTransceiver("audio", { direction: "sendrecv" });
         }
         pc.ontrack = ev => {
-          const remoteStream = ev.streams?.[0] ?? new MediaStream([ev.track]);
+          let ms = remoteStreamsRef.current[peerSocketId];
+          if (!ms) {
+            ms = new MediaStream();
+            remoteStreamsRef.current[peerSocketId] = ms;
+          }
+          for (const old of ms.getTracks().filter(t => t.kind === ev.track.kind && t.id !== ev.track.id)) {
+            ms.removeTrack(old);
+          }
+          if (!ms.getTracks().some(t => t.id === ev.track.id)) {
+            ms.addTrack(ev.track);
+          }
           upsertPeer(peerSocketId, {
             userId: meta?.userId,
             name: meta?.name,
             role: meta?.role,
-            stream: remoteStream,
+            stream: ms,
             streamVersion: Date.now(),
           });
           ev.track.onunmute = () => {
             upsertPeer(peerSocketId, {
-              stream: remoteStream,
+              stream: ms,
               streamVersion: Date.now(),
             });
           };
@@ -745,6 +756,9 @@ export default function LiveClassRoom() {
         try {
           const pc = ensurePc(msg.from, msg);
           if (!pc) return;
+          if (pc.signalingState === "have-local-offer") {
+            await pc.setLocalDescription({ type: "rollback" });
+          }
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
           await flushIce(msg.from, pc);
           const ans = await pc.createAnswer();
@@ -792,6 +806,7 @@ export default function LiveClassRoom() {
       socket.on("class:peer-left", ({ socketId }: { socketId: string }) => {
         try { pcsRef.current[socketId]?.close(); } catch { /* ignore */ }
         delete pcsRef.current[socketId];
+        delete remoteStreamsRef.current[socketId];
         delete iceQueueRef.current[socketId];
         setPeers(prev => {
           const next = { ...prev };

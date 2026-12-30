@@ -17,10 +17,17 @@ import { QuestionPaperModal } from "../components/QuestionPaperModal";
 import { QuestionForm, rememberQuestionMarks } from "../components/QuestionForm";
 import { ParsedExcelUser, downloadUserExcelTemplate, parseUsersFromExcel } from "../lib/excelUsers";
 
-const toLocalInput = (d?: string) => {
+const toLocalInput = (d?: string | number | Date) => {
   if (!d) return "";
   const dt = new Date(d);
+  if (Number.isNaN(dt.getTime())) return "";
   return new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+
+const shiftLocalInput = (baseLocal: string, deltaMin: number): string => {
+  const dt = new Date(baseLocal);
+  if (Number.isNaN(dt.getTime())) return "";
+  return toLocalInput(dt.getTime() + deltaMin * 60000);
 };
 
 const calcDurationMin = (startStr?: string, endStr?: string): number | null => {
@@ -138,6 +145,7 @@ function ExamWizardSection({
   const [f, setF] = useState<any>(blank);
   const [saving, setSaving] = useState(false);
   const [step4Error, setStep4Error] = useState("");
+  const [timeAnchor, setTimeAnchor] = useState<"start" | "end">("start");
 
   useEffect(() => { setView(initialMode); }, [initialMode]);
 
@@ -542,41 +550,65 @@ function ExamWizardSection({
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <FormInput
-                label="Window Start *"
+                label="Start Time *"
                 type="datetime-local"
                 value={f.startTime}
                 onChange={e => {
                   const nextStart = e.target.value;
-                  setF((p: any) => ({
-                    ...p,
-                    startTime: nextStart,
-                    durationMin: calcDurationMin(nextStart, p.endTime) ?? p.durationMin,
-                  }));
+                  setTimeAnchor("start");
+                  setF((p: any) => {
+                    const dur = calcDurationMin(nextStart, p.endTime);
+                    if (dur !== null) return { ...p, startTime: nextStart, durationMin: dur };
+                    const mins = Number(p.durationMin || 0);
+                    return {
+                      ...p,
+                      startTime: nextStart,
+                      endTime: nextStart && mins > 0 ? shiftLocalInput(nextStart, mins) : p.endTime,
+                    };
+                  });
                 }}
               />
               <FormInput
-                label="Window End *"
+                label="End Time *"
                 type="datetime-local"
                 value={f.endTime}
                 onChange={e => {
                   const nextEnd = e.target.value;
-                  setF((p: any) => ({
-                    ...p,
-                    endTime: nextEnd,
-                    durationMin: calcDurationMin(p.startTime, nextEnd) ?? p.durationMin,
-                  }));
+                  setTimeAnchor("end");
+                  setF((p: any) => {
+                    const dur = calcDurationMin(p.startTime, nextEnd);
+                    if (dur !== null) return { ...p, endTime: nextEnd, durationMin: dur };
+                    const mins = Number(p.durationMin || 0);
+                    return {
+                      ...p,
+                      endTime: nextEnd,
+                      startTime: nextEnd && mins > 0 ? shiftLocalInput(nextEnd, -mins) : p.startTime,
+                    };
+                  });
                 }}
               />
               <div>
                 <FormInput
-                  label="Duration (End − Start, min) *"
+                  label="Total Exam Time (minutes) *"
                   type="number"
                   min={1}
-                  readOnly
-                  value={calcDurationMin(f.startTime, f.endTime) ?? f.durationMin}
-                  onChange={() => {}}
+                  value={f.durationMin}
+                  onChange={e => {
+                    const raw = e.target.value;
+                    const mins = Number(raw);
+                    setF((p: any) => {
+                      if (!Number.isFinite(mins) || mins < 1) return { ...p, durationMin: raw };
+                      if ((timeAnchor === "end" || !p.startTime) && p.endTime) {
+                        return { ...p, durationMin: mins, startTime: shiftLocalInput(p.endTime, -mins) };
+                      }
+                      if (p.startTime) {
+                        return { ...p, durationMin: mins, endTime: shiftLocalInput(p.startTime, mins) };
+                      }
+                      return { ...p, durationMin: mins };
+                    });
+                  }}
                 />
-                <div className="mt-1 text-[11px] text-zinc-500">Auto-calculated: End Time − Start Time</div>
+                <div className="mt-1 text-[11px] text-zinc-500">Auto-syncs Start Time, End Time &amp; Duration</div>
               </div>
               <FormInput label="Total Marks *" type="number" min={1} value={f.totalMarks} onChange={e => setF((p: any) => ({ ...p, totalMarks: e.target.value }))} />
               <FormInput label="Pass Marks" type="number" min={0} value={f.passMarks} onChange={e => setF((p: any) => ({ ...p, passMarks: e.target.value }))} />

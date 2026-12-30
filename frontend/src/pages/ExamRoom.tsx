@@ -107,17 +107,22 @@ export default function ExamRoom() {
     : 0;
   const remaining = st ? Math.max(0, Math.floor((effectiveDeadline - (now + offset)) / 1000)) : 0;
 
-  const doSubmit = useCallback(async () => {
+  const doSubmit = useCallback(async (fromTimeout = false) => {
     setSubmitting(true);
     try {
       await flushAll();
       const r = await send(`/examinations/attempts/${attemptId}/submit`);
       stopMedia();
       setConfirmSubmit(false);
-      setDone(r.status);
+      setDone(r.status || (fromTimeout ? "auto_submitted" : "submitted"));
     } catch (e: any) {
-      if (e.status === 409) { stopMedia(); setConfirmSubmit(false); setDone("auto_submitted"); }
-      else setErr(e.message);
+      if (e.status === 409 || fromTimeout) {
+        stopMedia();
+        setConfirmSubmit(false);
+        setDone("auto_submitted");
+      } else {
+        setErr(e.message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -126,7 +131,7 @@ export default function ExamRoom() {
   useEffect(() => {
     if (st && remaining === 0 && !done && !mobileAlertOnce && !autoSubmittedRef.current) {
       autoSubmittedRef.current = true;
-      void doSubmit();
+      void doSubmit(true);
     }
   }, [remaining, st, done, mobileAlertOnce, doSubmit]);
   useEffect(() => { if (!st || done) return; const t = setInterval(load, 60_000); return () => clearInterval(t); }, [st, done, load]);
@@ -385,7 +390,11 @@ export default function ExamRoom() {
             {isTerminated ? <ShieldAlert size={28} /> : <CheckCircle2 size={28} />}
           </div>
           <h2 className={`text-xl font-bold ${isTerminated ? "text-red-600" : "text-slate-900 dark:text-white"}`}>
-            {isTerminated ? (termReason || "Terminated – Policy Violation") : "Examination Submitted"}
+            {isTerminated
+              ? (termReason || "Terminated – Policy Violation")
+              : done === "auto_submitted"
+                ? "Time Up – Examination Closed Automatically"
+                : "Examination Submitted"}
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {isTerminated
@@ -610,7 +619,7 @@ export default function ExamRoom() {
         confirmLabel="Submit Answers"
         cancelLabel="Keep Working"
         busy={submitting}
-        onConfirm={doSubmit}
+        onConfirm={() => void doSubmit(false)}
         onCancel={() => setConfirmSubmit(false)}
       />
 
